@@ -141,6 +141,17 @@ describe("a report quoting its commands", () => {
 		expect(extractShellFenceCommands(text, TOOLS).toolUses).toHaveLength(1);
 	});
 
+	it("runs a fence followed by a side answer that asks for the output", () => {
+		const answer = `To answer your quick question: ${"Python is easier than Rust for most scripting. ".repeat(10)}`;
+		const text = `Let me list the folder.\n\n${LAUNCH}\n\n${answer}\n\nPlease paste the output of the command above and I'll continue exploring.`;
+		expect(extractShellFenceCommands(text, TOOLS).toolUses).toHaveLength(1);
+	});
+
+	it("still runs nothing for a report that only mentions the output", () => {
+		const text = `${LAUNCH}\n\n${RESULTS}\n\nThe output above shows every batch finished.`;
+		expect(extractShellFenceCommands(text, TOOLS).toolUses).toEqual([]);
+	});
+
 	it("still runs a fence after a long explanation", () => {
 		const text = `${RESULTS}\n\n${LAUNCH}`;
 		expect(extractShellFenceCommands(text, TOOLS).toolUses).toHaveLength(1);

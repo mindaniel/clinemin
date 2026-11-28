@@ -1544,8 +1544,8 @@ export function useLocalCommandActions(input: {
 					"The login is kept in the profile; a hidden browser goes back to hidden on the next turn.",
 			});
 			// Name the profile after the account signed in to it, so the user
-			// can tell profiles apart later. Only the first email is kept; a
-			// masked one (what the site API reports) is replaced by the full one.
+			// can tell profiles apart later. DeepSeek's login names it; a masked
+			// email (what the site API reports) gives way to the full one typed.
 			const known = listBrowserProfiles().find(
 				(entry) => entry.name === opened.profile,
 			)?.account;
@@ -1566,7 +1566,8 @@ export function useLocalCommandActions(input: {
 						});
 					})
 					.catch(() => undefined);
-			} else if (!known || known.includes("*")) {
+			} else {
+				// Always: a login with another account renames the profile.
 				void watchDeepSeekLogin({
 					profile: opened.profile,
 					debugPort: opened.debugPort,

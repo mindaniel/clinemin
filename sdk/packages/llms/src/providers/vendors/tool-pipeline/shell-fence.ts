@@ -86,14 +86,23 @@ export function parseShellFenceFlags(rest: string | undefined): {
 const REPORT_TAIL_CHARS = 400;
 
 /**
+ * Closing words of a model waiting on the command it just wrote. A report
+ * says what the output showed; it does not ask for it.
+ */
+const ASKS_FOR_OUTPUT_RE =
+	/\b(?:paste|share|send|post|show me|give me)\b[^.!?]{0,40}\b(?:output|results?)\b|\b(?:once|after|when) you(?:'ve| have)? (?:run|ran|execute)\b|\bwaiting for (?:the|its|your) (?:output|results?)\b|\bI(?:'ll| will) (?:continue|proceed) (?:once|after|when)\b/i;
+
+/**
  * True when `textAfterLastFence`, the rest of a reply after its last shell
  * fence, is long enough that the fences above it are quotes in a report, not
  * commands to run.
  */
 export function isReportAfterShellFence(textAfterLastFence: string): boolean {
-	return (
-		textAfterLastFence.replace(/\s+/g, " ").trim().length > REPORT_TAIL_CHARS
-	);
+	const tail = textAfterLastFence.replace(/\s+/g, " ").trim();
+	if (tail.length <= REPORT_TAIL_CHARS) return false;
+	// A long tail that ends by asking for the output (an answer to a side
+	// question, then "paste the output and I'll continue") is still a request.
+	return !ASKS_FOR_OUTPUT_RE.test(tail.slice(-REPORT_TAIL_CHARS));
 }
 
 /**
