@@ -236,25 +236,86 @@ export function parseClaudeUsage(raw: string): ClaudeSessionStatus | undefined {
 	}
 }
 
+/**
+ * The lines of the page that carry a limit banner. A free account's usage
+ * endpoint has no meter (every window null), but the page still warns:
+ * "Over 90% of your 5-hour limit used · Resets at 3:10 AM".
+ */
+const READ_LIMIT_BANNER_EXPRESSION = `(() => {
+	try {
+		return document.body.innerText
+			.split(String.fromCharCode(10))
+			.filter((l) => /5-hour limit|out of (free )?messages|usage limit/i.test(l))
+			.slice(0, 5)
+			.join(String.fromCharCode(10));
+	} catch {
+		return '';
+	}
+})()`;
+
+/** Next time the clock reads `h:mm am/pm` after `now`, as ISO. */
+function nextClockTime(clock: string, now: number): string | undefined {
+	const m = /(\d{1,2}):(\d{2})\s*([AP]M)?/i.exec(clock);
+	if (!m) return undefined;
+	let hour = Number(m[1]) % 12;
+	if (!m[3]) hour = Number(m[1]);
+	else if (m[3].toUpperCase() === "PM") hour += 12;
+	if (hour > 23 || Number(m[2]) > 59) return undefined;
+	const at = new Date(now);
+	at.setHours(hour, Number(m[2]), 0, 0);
+	if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+	return at.toISOString();
+}
+
+/**
+ * Claude's limit banner -> percent and reset time. "Over 90% of your 5-hour
+ * limit used · Resets at 3:10 AM" reads as 90%; a spent limit ("You are out
+ * of free messages until 3:10 AM", "5-hour limit reached") as 100%.
+ */
+export function parseClaudeLimitBanner(
+	text: string,
+	now = Date.now(),
+): ClaudeSessionStatus | undefined {
+	const clock =
+		/(?:resets?(?: at)?|until)\s+(?:[A-Z][a-z]{2,8},?\s+)?(\d{1,2}:\d{2}\s*[AP]M|\d{1,2}:\d{2})/i.exec(
+			text,
+		)?.[1];
+	const resetsAt = clock ? nextClockTime(clock, now) : undefined;
+	const used = /(\d{1,3})\s*%\s+of your 5-hour limit/i.exec(text);
+	let percent: number | undefined;
+	if (used) percent = Math.min(Number(used[1]), 100);
+	else if (
+		/out of (?:free )?messages|5-hour limit (?:reached|hit)|reached your (?:5-hour|usage) limit/i.test(
+			text,
+		)
+	)
+		percent = 100;
+	if (percent === undefined) return undefined;
+	return { percent, ...(resetsAt ? { resetsAt } : {}) };
+}
+
 export async function fetchClaudeSessionStatus(
 	cdp: CdpClient,
 	cdpSessionId: string,
 ): Promise<ClaudeSessionStatus | undefined> {
-	try {
-		const result = await cdp.send(
-			"Runtime.evaluate",
-			{
-				expression: FETCH_USAGE_EXPRESSION,
-				returnByValue: true,
-				awaitPromise: true,
-			},
-			cdpSessionId,
-		);
-		const raw = result?.result?.value;
-		return typeof raw === "string" && raw ? parseClaudeUsage(raw) : undefined;
-	} catch {
-		return undefined;
-	}
+	const evaluate = async (expression: string): Promise<string> => {
+		try {
+			const result = await cdp.send(
+				"Runtime.evaluate",
+				{ expression, returnByValue: true, awaitPromise: true },
+				cdpSessionId,
+			);
+			const raw = result?.result?.value;
+			return typeof raw === "string" ? raw : "";
+		} catch {
+			return "";
+		}
+	};
+	const raw = await evaluate(FETCH_USAGE_EXPRESSION);
+	const fromEndpoint = raw ? parseClaudeUsage(raw) : undefined;
+	if (fromEndpoint) return fromEndpoint;
+	// No meter (a free account): the banner is all there is.
+	return parseClaudeLimitBanner(await evaluate(READ_LIMIT_BANNER_EXPRESSION));
 }
 
 export interface PageReplyState {

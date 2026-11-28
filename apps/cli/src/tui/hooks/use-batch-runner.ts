@@ -845,7 +845,9 @@ export function useBatchRunner(input: {
 				await new Promise((r) => setTimeout(r, 300));
 				const reply = replyAfter(entriesRef.current, marker);
 				const spent = recordUsage(before);
-				if (abortRef.current) {
+				// Esc clears its flag as the turn ends; stopRef keeps it, so an
+				// empty reply after a stop is the stop, not a spent account.
+				if (abortRef.current || (stopRef.current && !reply)) {
 					update(item.path, { status: "pending" });
 					note(
 						"/runbatch: stopped (Esc). Type go to carry on from this batch.",
@@ -857,7 +859,9 @@ export function useBatchRunner(input: {
 					: undefined;
 				if (
 					rotating() &&
-					(isLimitNotice(reply) || ((!reply || wrongNow) && spent))
+					// No reply at all while rotating: the account is spent even
+					// when it reports no meter (a free plan), so try the next.
+					(isLimitNotice(reply) || !reply || (wrongNow && spent))
 				) {
 					// Refused by the site: the batch stays pending and runs on the
 					// next profile, in a new chat with the prompt.
