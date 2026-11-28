@@ -253,6 +253,47 @@ const READ_LIMIT_BANNER_EXPRESSION = `(() => {
 	}
 })()`;
 
+/**
+ * The page's own record of the last `message_limit` it saw, kept in
+ * localStorage under an obfuscated `claudeai.*` key (seen as
+ * `claudeai.ochre_heron_tide.<org>`): `{ resetsAt: epoch s, utilization: 0-1,
+ * observedAt }`. A free account has nothing else: its usage endpoint is all
+ * null and the banner only shows near the limit. Matched by shape, not name.
+ */
+const READ_STORED_LIMIT_EXPRESSION = `(() => {
+	try {
+		let best = null;
+		for (const k of Object.keys(localStorage)) {
+			if (!k.startsWith('claudeai.')) continue;
+			let v;
+			try { v = JSON.parse(localStorage.getItem(k) || ''); } catch { continue; }
+			if (!v || typeof v.utilization !== 'number' || typeof v.resetsAt !== 'number') continue;
+			if (!best || (v.observedAt || 0) > (best.observedAt || 0)) best = v;
+		}
+		return best ? JSON.stringify(best) : '';
+	} catch {
+		return '';
+	}
+})()`;
+
+/** The stored record -> percent and reset; undefined once its window reset. */
+export function parseStoredClaudeLimit(
+	raw: string,
+	now = Date.now(),
+): ClaudeSessionStatus | undefined {
+	try {
+		const v = JSON.parse(raw) as { utilization?: unknown; resetsAt?: unknown };
+		const percent = usagePercent(v.utilization);
+		if (percent === undefined || typeof v.resetsAt !== "number")
+			return undefined;
+		const resetMs = v.resetsAt * 1000;
+		if (!Number.isFinite(resetMs) || resetMs <= now) return undefined;
+		return { percent, resetsAt: new Date(resetMs).toISOString() };
+	} catch {
+		return undefined;
+	}
+}
+
 /** Next time the clock reads `h:mm am/pm` after `now`, as ISO. */
 function nextClockTime(clock: string, now: number): string | undefined {
 	const m = /(\d{1,2}):(\d{2})\s*([AP]M)?/i.exec(clock);
@@ -314,7 +355,11 @@ export async function fetchClaudeSessionStatus(
 	const raw = await evaluate(FETCH_USAGE_EXPRESSION);
 	const fromEndpoint = raw ? parseClaudeUsage(raw) : undefined;
 	if (fromEndpoint) return fromEndpoint;
-	// No meter (a free account): the banner is all there is.
+	// No meter (a free account): the page's stored reading, then its banner.
+	const stored = parseStoredClaudeLimit(
+		await evaluate(READ_STORED_LIMIT_EXPRESSION),
+	);
+	if (stored) return stored;
 	return parseClaudeLimitBanner(await evaluate(READ_LIMIT_BANNER_EXPRESSION));
 }
 

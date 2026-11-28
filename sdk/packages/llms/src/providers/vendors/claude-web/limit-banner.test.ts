@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseClaudeLimitBanner } from "./capture";
+import { parseClaudeLimitBanner, parseStoredClaudeLimit } from "./capture";
 
 describe("parseClaudeLimitBanner", () => {
 	const now = new Date(2026, 10, 28, 22, 30).getTime();
@@ -25,5 +25,26 @@ describe("parseClaudeLimitBanner", () => {
 
 	it("ignores a page with no banner", () => {
 		expect(parseClaudeLimitBanner("Upgrade", now)).toBeUndefined();
+	});
+});
+
+describe("parseStoredClaudeLimit", () => {
+	const raw = JSON.stringify({
+		resetsAt: 1795921800,
+		utilization: 1,
+		prevUtilization: 0.99,
+		observedAt: 1795905875.077,
+	});
+
+	it("reads the page's stored reading", () => {
+		const s = parseStoredClaudeLimit(raw, 1795906000_000);
+		expect(s).toEqual({
+			percent: 100,
+			resetsAt: new Date(1795921800_000).toISOString(),
+		});
+	});
+
+	it("drops a reading whose window has reset", () => {
+		expect(parseStoredClaudeLimit(raw, 1795921801_000)).toBeUndefined();
 	});
 });
