@@ -18,6 +18,7 @@ import {
 	getActiveBrowserProfile,
 	listBrowserProfiles,
 	setBrowserProfileAccount,
+	setBrowserProfileProviderAccount,
 } from "../tool-pipeline/browser-profiles";
 import { readBrowserVersion } from "../tool-pipeline/browser-visibility";
 import {
@@ -171,20 +172,26 @@ export async function captureChatMetadata(input: {
 	}
 }
 
-const accountChecked = new Set<string>();
+/** Profile -> when its account was last read, so a turn reads it at most every 10 min. */
+const accountChecked = new Map<string, number>();
+const ACCOUNT_RECHECK_MS = 10 * 60_000;
 
 async function recordProfileAccountOnce(
 	cdp: Cdp,
 	cdpSessionId: string,
 ): Promise<void> {
 	const profile = getActiveBrowserProfile();
-	if (accountChecked.has(profile)) return;
-	accountChecked.add(profile);
-	if (listBrowserProfiles().find((entry) => entry.name === profile)?.account) {
-		return;
-	}
+	const last = accountChecked.get(profile);
+	if (last && Date.now() - last < ACCOUNT_RECHECK_MS) return;
+	accountChecked.set(profile, Date.now());
 	const email = await fetchAccountEmail(cdp, cdpSessionId);
-	if (email) setBrowserProfileAccount(profile, email);
+	if (!email) return;
+	// The live login, kept per provider; the profile's own account is only
+	// filled in when it has none (a re-login elsewhere must not rename it).
+	setBrowserProfileProviderAccount(profile, "deepseek-web-v2", email);
+	if (!listBrowserProfiles().find((entry) => entry.name === profile)?.account) {
+		setBrowserProfileAccount(profile, email);
+	}
 }
 
 /**
@@ -293,6 +300,7 @@ export async function watchDeepSeekLogin(input: {
 				const account =
 					typed && matchesMaskedEmail(typed, masked) ? typed : masked;
 				setBrowserProfileAccount(profile, account);
+				setBrowserProfileProviderAccount(profile, "deepseek-web-v2", account);
 				const entry = listBrowserProfiles().find((p) => p.name === profile);
 				return entry ? describeBrowserProfile(entry) : undefined;
 			} catch {

@@ -28,6 +28,10 @@ import {
 } from "../deepseek-web-v2";
 import { abortableSleep, throwIfAborted } from "../tool-pipeline/abort";
 import { withBrowserLock } from "../tool-pipeline/browser-lock";
+import {
+	getActiveBrowserProfile,
+	setBrowserProfileProviderAccount,
+} from "../tool-pipeline/browser-profiles";
 import { getBoundChatKey, resolveChatKey } from "../tool-pipeline/chat-target";
 import { confirmChatLocation } from "../tool-pipeline/confirm-chat-location";
 import { logConversationTurn } from "../tool-pipeline/conversation-logger";
@@ -44,6 +48,7 @@ import {
 } from "../tool-pipeline/previous-user-dedupe";
 import { validateToolCalls } from "../tool-pipeline/tool-dispatcher";
 import type { ProviderFactoryResult } from "../types";
+import { readWebAccount } from "../web-account";
 import {
 	claudeNetworkEnabledSessions,
 	connectBrowser,
@@ -573,6 +578,7 @@ function createClaudeWebModel(
 					}
 				: fetched;
 		}
+		recordClaudeAccount(cdp, cdpSessionId);
 		const statusKey = runtimeConfig.profileDir ?? "";
 		if (parsed.sessionStatus) {
 			lastSessionStatus.set(statusKey, parsed.sessionStatus);
@@ -729,4 +735,26 @@ export function createClaudeWebProviderModule(
 	context?: GatewayProviderContext,
 ): ProviderFactoryResult {
 	return createClaudeWebProvider(config, context);
+}
+
+/** Profile -> when its Claude account was last read (at most every 10 min). */
+const claudeAccountChecked = new Map<string, number>();
+
+/**
+ * Record which account this profile's Claude is signed in with, so `/profile`
+ * and the status bar can show it. Off the turn's path and best-effort.
+ */
+function recordClaudeAccount(
+	cdp: Parameters<typeof readWebAccount>[1],
+	cdpSessionId: string,
+): void {
+	const profile = getActiveBrowserProfile();
+	const last = claudeAccountChecked.get(profile);
+	if (last && Date.now() - last < 10 * 60_000) return;
+	claudeAccountChecked.set(profile, Date.now());
+	void readWebAccount("claude-web", cdp, cdpSessionId)
+		.then((email) => {
+			if (email) setBrowserProfileProviderAccount(profile, "claude-web", email);
+		})
+		.catch(() => undefined);
 }

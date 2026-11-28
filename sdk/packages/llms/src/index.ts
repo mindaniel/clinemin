@@ -189,6 +189,7 @@ export {
 export {
 	type BrowserProfile,
 	browserProfileDisplayName,
+	clearBrowserProfileProviderAccounts,
 	clearSessionBrowserProfile,
 	createBrowserProfile,
 	DEFAULT_PROFILE_NAME,
@@ -208,9 +209,11 @@ export {
 	resolveActiveProfilePaths,
 	resolveProfilePaths,
 	runWithBrowserProfile,
+	sameAccountEmail,
 	setActiveBrowserProfile,
 	setBrowserProfileAccount,
 	setBrowserProfileLabel,
+	setBrowserProfileProviderAccount,
 	WEB_PROVIDER_BROWSERS,
 } from "./providers/vendors/tool-pipeline/browser-profiles";
 // Hidden/visible Chrome for the web providers.
@@ -263,6 +266,11 @@ export {
 	TEMPORARY_CHAT_SUPPORT,
 	writeTemporaryChat,
 } from "./providers/vendors/tool-pipeline/temporary-chat";
+export {
+	readWebAccountOnPort,
+	WEB_ACCOUNT_PROVIDERS,
+	watchWebLoginAccount,
+} from "./providers/vendors/web-account";
 // Web chats that attach long text as a file get wider tool-output caps (core).
 export { webChatAttachesLongText } from "./providers/vendors/web-attachments";
 // `/login`: open a web provider's Chrome, visible, on its site.

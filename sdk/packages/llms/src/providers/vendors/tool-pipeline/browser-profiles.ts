@@ -302,6 +302,13 @@ export interface BrowserProfile {
 	 * masked email becomes the full one after `/login`). `label` wins.
 	 */
 	autoLabel?: boolean;
+	/**
+	 * The email each web provider is actually signed in with under this
+	 * profile, read from the site after a login or a turn (`providerId` ->
+	 * email; DeepSeek's may be masked). `account` is the one the profile is
+	 * meant to use; an entry here that differs is a profile mixing accounts.
+	 */
+	accounts?: Record<string, string>;
 }
 
 interface ProfileStore {
@@ -493,6 +500,103 @@ export function setBrowserProfileAccount(
 }
 
 /**
+ * True when two addresses can be the same account. Either may be masked the
+ * way DeepSeek reports it (`q***@x.com`: each run of `*` stands for at least
+ * one character).
+ */
+export function sameAccountEmail(a: string, b: string): boolean {
+	const x = a.trim().toLowerCase();
+	const y = b.trim().toLowerCase();
+	if (!x || !y) return false;
+	if (x === y) return true;
+	const fits = (masked: string, full: string) => {
+		if (!masked.includes("*") || full.includes("*")) return false;
+		const pattern = masked
+			.split(/\*+/)
+			.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+			.join(".+");
+		return new RegExp(`^${pattern}$`).test(full);
+	};
+	return fits(x, y) || fits(y, x);
+}
+
+/**
+ * Record the email `providerId` is signed in with under `name`, as read from
+ * the site. Always the live value, so a re-login with another account shows.
+ * A masked reading does not replace a full address it matches. The profile's
+ * own `account` is filled in from it when it has none yet.
+ */
+export function setBrowserProfileProviderAccount(
+	name: string,
+	providerId: string,
+	email: string,
+): boolean {
+	const value = email.trim();
+	if (!value) return false;
+	const store = readStore();
+	const entry = store.profiles.find((profile) => profile.name === name);
+	if (!entry) return false;
+	const old = entry.accounts?.[providerId];
+	if (old === value) return false;
+	if (
+		old &&
+		value.includes("*") &&
+		!old.includes("*") &&
+		sameAccountEmail(old, value)
+	) {
+		return false;
+	}
+	const updated: BrowserProfile = {
+		...entry,
+		accounts: { ...entry.accounts, [providerId]: value },
+		...(!entry.account ||
+		(entry.account.includes("*") &&
+			!value.includes("*") &&
+			sameAccountEmail(entry.account, value))
+			? { account: value }
+			: {}),
+	};
+	writeStore(
+		store.profiles.map((profile) =>
+			profile.name === name ? updated : profile,
+		),
+		store.storedActive,
+	);
+	return true;
+}
+
+/**
+ * Forget the recorded logins of `providerIds` under `name` (they were signed
+ * out). `clearAccount` also drops the profile's own `account`, so the next
+ * login names it afresh.
+ */
+export function clearBrowserProfileProviderAccounts(
+	name: string,
+	providerIds: readonly string[],
+	options: { clearAccount?: boolean } = {},
+): void {
+	const store = readStore();
+	const entry = store.profiles.find((profile) => profile.name === name);
+	if (!entry) return;
+	const accounts = { ...entry.accounts };
+	for (const id of providerIds) delete accounts[id];
+	const { accounts: _accounts, account: _account, ...rest } = entry;
+	const updated: BrowserProfile = {
+		...rest,
+		...(!options.clearAccount && entry.account !== undefined
+			? { account: entry.account }
+			: {}),
+		...(Object.keys(accounts).length ? { accounts } : {}),
+	};
+	writeStore(
+		store.profiles.map((profile) =>
+			profile.name === name ? updated : profile,
+		),
+		store.storedActive,
+	);
+}
+
+/**
  * Set or clear (`undefined`) the name `/profile` shows for `name`. `"auto"`
  * names it after its account instead. Throws for an unknown profile.
  */
@@ -679,6 +783,8 @@ async function isDebugPortUp(port: number): Promise<boolean> {
 export interface ProfileResetResult {
 	/** Directories and files actually removed. */
 	removed: string[];
+	/** Providers whose browser for this profile was closed first. */
+	closed: string[];
 	/**
 	 * Providers left alone because their Chrome was still listening. Deleting a
 	 * live `--user-data-dir` does not sign the user out — Chrome holds the
@@ -702,20 +808,35 @@ export interface ProfileResetResult {
  */
 export async function resetBrowserProfileData(
 	name: string,
-	options: { includeChats?: boolean } = {},
+	options: { includeChats?: boolean; providers?: readonly string[] } = {},
 ): Promise<ProfileResetResult> {
 	await shutdownLaunchedBrowsers();
 
 	const removed: string[] = [];
+	const closed: string[] = [];
 	const busy: ProfileResetResult["busy"] = [];
+	const only = options.providers ? new Set(options.providers) : undefined;
+	const targets = listProfileBrowserTargets(name).filter(
+		(target) => !only || only.has(target.providerId),
+	);
 
-	for (const target of listProfileBrowserTargets(name)) {
+	for (const target of targets) {
 		if (await isDebugPortUp(target.debugPort)) {
-			busy.push({
-				providerId: target.providerId,
-				debugPort: target.debugPort,
-			});
-			continue;
+			// A Chrome another process launched (the hub, or /login) on this
+			// profile's own directory is ours to close: its DevToolsActivePort
+			// file names the port. Anything else on the port is left alone.
+			if (
+				ownsDebugPort(target.profileDir, target.debugPort) &&
+				(await closeDebugPortBrowser(target.debugPort))
+			) {
+				closed.push(target.providerId);
+			} else {
+				busy.push({
+					providerId: target.providerId,
+					debugPort: target.debugPort,
+				});
+				continue;
+			}
 		}
 		for (const victim of [
 			target.profileDir,
@@ -727,7 +848,70 @@ export async function resetBrowserProfileData(
 		}
 	}
 
-	return { removed, busy };
+	const busyIds = new Set(busy.map((entry) => entry.providerId));
+	const cleared = targets
+		.map((target) => target.providerId)
+		.filter((id) => !busyIds.has(id));
+	const all =
+		!only || WEB_PROVIDER_BROWSERS.every((b) => only.has(b.providerId));
+	clearBrowserProfileProviderAccounts(name, cleared, {
+		clearAccount: all && busy.length === 0,
+	});
+	return { removed, closed, busy };
+}
+
+/** Does the Chrome on `port` use `profileDir`? Chrome writes the port there. */
+function ownsDebugPort(profileDir: string, port: number): boolean {
+	try {
+		const first = fs
+			.readFileSync(path.join(profileDir, "DevToolsActivePort"), "utf8")
+			.split(/\r?\n/)[0];
+		return Number(first) === port;
+	} catch {
+		return false;
+	}
+}
+
+/** Ask the Chrome on `port` to quit and wait until the port is free. */
+async function closeDebugPortBrowser(port: number): Promise<boolean> {
+	try {
+		const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+			signal: AbortSignal.timeout(800),
+		});
+		const body = (await res.json()) as Record<string, unknown>;
+		const wsUrl = String(body.webSocketDebuggerUrl ?? "");
+		if (!wsUrl) return false;
+		await new Promise<void>((resolve) => {
+			const done = setTimeout(resolve, 3_000);
+			try {
+				const ws = new WebSocket(wsUrl);
+				ws.onopen = () =>
+					ws.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+				ws.onclose = () => {
+					clearTimeout(done);
+					resolve();
+				};
+				ws.onerror = () => {
+					clearTimeout(done);
+					resolve();
+				};
+			} catch {
+				clearTimeout(done);
+				resolve();
+			}
+		});
+	} catch {
+		return false;
+	}
+	for (let i = 0; i < 20; i++) {
+		if (!(await isDebugPortUp(port))) {
+			// Chrome lets go of its files a moment after the port closes.
+			await new Promise((r) => setTimeout(r, 700));
+			return true;
+		}
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	return false;
 }
 
 export function resolveActiveProfilePaths(

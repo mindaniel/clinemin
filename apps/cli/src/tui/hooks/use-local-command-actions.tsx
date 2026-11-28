@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
 	loadProfiles,
 	loadTeamRoster,
@@ -48,9 +49,13 @@ import {
 	openKimiWebChat,
 	openQwenWebChat,
 	PASTE_CARRIER_PROMPT,
-	type ProfileResetResult,
 	type QwenWebChatEntry,
+	listProfileBrowserTargets,
+	readWebAccountOnPort,
 	resetBrowserProfileData,
+	runWithBrowserProfile,
+	setBrowserProfileProviderAccount,
+	watchWebLoginAccount,
 	resolveChatGPTWebV2Config,
 	resolveClaudeWebV2Config,
 	resolveCopilotWebV2Config,
@@ -66,6 +71,7 @@ import {
 	setBrowserProfileLabel,
 	setContinuationNote,
 	setPendingInjectedReply,
+	sameAccountEmail,
 	watchDeepSeekLogin,
 } from "@cline/llms";
 import { writeChatBinding } from "../../utils/chat-binding";
@@ -198,6 +204,11 @@ import {
 import { ManagerOffConfirmContent } from "../components/dialogs/manager-off-confirm";
 import { PasteReplyDialogContent } from "../components/dialogs/paste-reply-dialog";
 import { ProfilePickerContent } from "../components/dialogs/profile-picker";
+import {
+	type ProfileLoginRow,
+	ProfileLoginsContent,
+	type ProfileLoginsResult,
+} from "../components/dialogs/profile-logins-dialog";
 import {
 	ProfilesDialogContent,
 	type ProfilesDialogResult,
@@ -947,59 +958,148 @@ export function useLocalCommandActions(input: {
 	}, [dialog, providerId, refocusTextarea, session, submitText]);
 
 	/**
-	 * `/profile` -> `r` — sign a profile out of every web provider.
-	 *
-	 * A Chrome `--user-data-dir` IS the login, so clearing cookies means
-	 * deleting those directories; there is no lighter touch short of doing it by
-	 * hand in each browser window. Deliberately distinct from `d`, which forgets
-	 * the list entry and leaves the logins alone — one is "I am done with this
-	 * profile", this is "sign me out".
-	 *
-	 * A browser the user launched themselves is not ours to kill, so its
-	 * provider is reported rather than having a live profile deleted out from
-	 * under it, which would leave Chrome rewriting a directory that no longer
-	 * exists.
+	 * `/profile` -> `r`: the profile's login on each web provider as tick
+	 * boxes. Signing out deletes that provider's Chrome directory for the
+	 * profile (closing its browser first when it is this profile's own);
+	 * signing in opens a visible Chrome on the site under that profile and
+	 * records the email once the login lands. Ticking both swaps the account.
 	 */
-	const resetProfile = useCallback(
+	const manageLogins = useCallback(
 		async (name: string): Promise<boolean> => {
-			let result: ProfileResetResult;
+			let rows: ProfileLoginRow[];
 			try {
-				result = await resetBrowserProfileData(name, { includeChats: true });
+				const targets = listProfileBrowserTargets(name);
+				const probed = await Promise.all(
+					targets.map(async (target) => {
+						const running = await debugPortUp(target.debugPort);
+						const live = running
+							? await Promise.race([
+									readWebAccountOnPort(target.providerId, target.debugPort),
+									new Promise<undefined>((r) =>
+										setTimeout(() => r(undefined), 4_000),
+									),
+								])
+							: undefined;
+						if (live) {
+							setBrowserProfileProviderAccount(name, target.providerId, live);
+						}
+						return { target, running, live };
+					}),
+				);
+				const entry = listBrowserProfiles().find((p) => p.name === name);
+				rows = probed.map(({ target, running, live }) => ({
+					providerId: target.providerId,
+					name: WEB_PROVIDER_NAMES[target.providerId] ?? target.providerId,
+					email: live ?? entry?.accounts?.[target.providerId],
+					hasData: existsSync(target.profileDir),
+					running,
+				}));
 			} catch (error) {
 				session.appendEntry({
 					kind: "error",
-					text: `/profile: could not reset "${name}": ${error instanceof Error ? error.message : String(error)}`,
+					text: `/profile: could not read the logins of "${name}": ${error instanceof Error ? error.message : String(error)}`,
 				});
 				return true;
 			}
-
-			if (result.removed.length === 0 && result.busy.length === 0) {
-				session.appendEntry({
-					kind: "status",
-					text: `/profile: "${name}" had no browser data to clear.`,
-				});
-				return true;
-			}
-
-			const lines = [
-				result.removed.length
-					? `/profile: signed "${name}" out of every web provider (${result.removed.length} ${result.removed.length === 1 ? "directory" : "directories"} removed). The next turn opens a fresh browser to sign in.`
-					: `/profile: nothing was removed for "${name}".`,
-			];
-			if (result.busy.length) {
-				lines.push(
-					`Left alone because a Chrome you started is still on their port: ${result.busy
-						.map((entry) => `${entry.providerId} (${entry.debugPort})`)
-						.join(", ")}. Close those windows and run /profile again.`,
-				);
-			}
-			session.appendEntry({
-				kind: result.busy.length ? "error" : "status",
-				text: lines.join(" "),
+			const account = listBrowserProfiles().find((p) => p.name === name)
+				?.account;
+			const choice = await dialog.choice<ProfileLoginsResult | null>({
+				closeOnEscape: true,
+				content: (ctx: ChoiceContext<ProfileLoginsResult | null>) => (
+					<ProfileLoginsContent
+						{...ctx}
+						profile={name}
+						account={account}
+						rows={rows}
+					/>
+				),
 			});
+			refocusTextarea();
+			if (!choice) return true;
+			const label = (id: string) => WEB_PROVIDER_NAMES[id] ?? id;
+
+			if (choice.signOut.length) {
+				try {
+					const result = await resetBrowserProfileData(name, {
+						includeChats: true,
+						providers: choice.signOut,
+					});
+					const busy = new Set(result.busy.map((b) => b.providerId));
+					const done = choice.signOut.filter((id) => !busy.has(id));
+					const parts = [
+						done.length
+							? `/profile: signed "${name}" out of ${done.map(label).join(", ")}${result.closed.length ? ` (closed its ${result.closed.map(label).join(", ")} browser first)` : ""}.`
+							: `/profile: nothing signed out for "${name}".`,
+					];
+					if (result.busy.length) {
+						parts.push(
+							`Left alone because another Chrome is on the port: ${result.busy
+								.map((b) => `${label(b.providerId)} (${b.debugPort})`)
+								.join(", ")}. Close that window and try again.`,
+						);
+					}
+					session.appendEntry({
+						kind: result.busy.length ? "error" : "status",
+						text: parts.join(" "),
+					});
+				} catch (error) {
+					session.appendEntry({
+						kind: "error",
+						text: `/profile: sign-out failed: ${error instanceof Error ? error.message : String(error)}`,
+					});
+				}
+			}
+
+			for (const id of choice.signIn) {
+				if (!isWebLoginProvider(id)) continue;
+				try {
+					const opened = await runWithBrowserProfile(name, () =>
+						openWebProviderLogin(id),
+					);
+					session.appendEntry({
+						kind: "status",
+						text: `/profile: opened ${opened.name} for "${name}" on ${opened.url}. Sign in there${account ? ` with ${account}` : ""}; the email is shown here once it lands.`,
+					});
+					const watch =
+						id === "deepseek-web-v2"
+							? watchDeepSeekLogin({
+									profile: name,
+									debugPort: opened.debugPort,
+								}).then(
+									() =>
+										listBrowserProfiles().find((p) => p.name === name)
+											?.accounts?.[id],
+								)
+							: watchWebLoginAccount({
+									profile: name,
+									providerId: id,
+									debugPort: opened.debugPort,
+								});
+					void watch
+						.then((email) => {
+							if (!email) return;
+							const meant = listBrowserProfiles().find(
+								(p) => p.name === name,
+							)?.account;
+							const differs = meant && !sameAccountEmail(email, meant);
+							session.appendEntry({
+								kind: differs ? "error" : "status",
+								text: differs
+									? `/profile: ${opened.name} on "${name}" is signed in as ${email}, not the profile's ${meant}. Use /profile -> r to sign it out and in again.`
+									: `/profile: ${opened.name} on "${name}" is signed in as ${email}.`,
+							});
+						})
+						.catch(() => undefined);
+				} catch (error) {
+					session.appendEntry({
+						kind: "error",
+						text: `/profile: could not open ${label(id)}: ${error instanceof Error ? error.message : String(error)}`,
+					});
+				}
+			}
 			return true;
 		},
-		[session],
+		[dialog, refocusTextarea, session],
 	);
 
 	/**
@@ -1082,8 +1182,8 @@ export function useLocalCommandActions(input: {
 		refocusTextarea();
 		if (!choice) return true;
 
-		if (choice.startsWith("__reset__:")) {
-			return resetProfile(choice.slice("__reset__:".length));
+		if (choice.startsWith("__logins__:")) {
+			return manageLogins(choice.slice("__logins__:".length));
 		}
 		if (choice.startsWith("__delete__:")) {
 			return deleteProfile(choice.slice("__delete__:".length));
@@ -1137,7 +1237,7 @@ export function useLocalCommandActions(input: {
 				"If it is new, run /login to sign in before the first message.",
 		});
 		return true;
-	}, [dialog, deleteProfile, refocusTextarea, resetProfile, session]);
+	}, [dialog, deleteProfile, manageLogins, refocusTextarea, session]);
 
 	/**
 	 * `/note` — show or set the note the runtime appends after each round of
@@ -1449,7 +1549,24 @@ export function useLocalCommandActions(input: {
 			const known = listBrowserProfiles().find(
 				(entry) => entry.name === opened.profile,
 			)?.account;
-			if (providerId === "deepseek-web-v2" && (!known || known.includes("*"))) {
+			if (providerId !== "deepseek-web-v2") {
+				void watchWebLoginAccount({
+					profile: opened.profile,
+					providerId,
+					debugPort: opened.debugPort,
+				})
+					.then((email) => {
+						if (!email) return;
+						const differs = known && !sameAccountEmail(email, known);
+						session.appendEntry({
+							kind: differs ? "error" : "status",
+							text: differs
+								? `/login: signed in as ${email}, but profile "${opened.profile}" is ${known}. /profile -> r swaps it.`
+								: `/login: signed in as ${email}.`,
+						});
+					})
+					.catch(() => undefined);
+			} else if (!known || known.includes("*")) {
 				void watchDeepSeekLogin({
 					profile: opened.profile,
 					debugPort: opened.debugPort,
@@ -1615,4 +1732,27 @@ export function useLocalCommandActions(input: {
 	);
 
 	return { handleSlashCommand, openHistory };
+}
+
+/** Display names for the web providers in `/profile`. */
+const WEB_PROVIDER_NAMES: Record<string, string> = {
+	"deepseek-web-v2": "DeepSeek",
+	"qwen-web": "Qwen",
+	"chatgpt-web": "ChatGPT",
+	"claude-web": "Claude",
+	"gemini-web": "Gemini",
+	"kimi-web": "Kimi",
+	"grok-web": "Grok",
+	"copilot-web": "Copilot",
+};
+
+async function debugPortUp(port: number): Promise<boolean> {
+	try {
+		const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+			signal: AbortSignal.timeout(600),
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
 }

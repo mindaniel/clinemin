@@ -1,4 +1,8 @@
-import { type BrowserProfile, browserProfileDisplayName } from "@cline/llms";
+import {
+	type BrowserProfile,
+	browserProfileDisplayName,
+	sameAccountEmail,
+} from "@cline/llms";
 import type { ChoiceContext } from "@opentui-ui/dialog";
 import { useDialogKeyboard } from "@opentui-ui/dialog/react";
 import { useState } from "react";
@@ -13,8 +17,8 @@ import { palette } from "../../palette";
  * highlighted profile and `a` names it after its signed-in email (both display
  * only: the Chrome directories stay keyed by the original name). `d` deletes
  * it: `y` also deletes its Chrome directories (the logins), `k` keeps them so
- * creating the same name later reuses them. `r` keeps the entry and deletes
- * the Chrome directories, signing that profile out of every web provider.
+ * creating the same name later reuses them. `r` opens the profile's logins
+ * as tick boxes: sign out of, or into, each web provider one by one.
  * Escape dismisses without changing anything.
  */
 export function ProfilePickerContent(
@@ -49,7 +53,6 @@ export function ProfilePickerContent(
 	const [renaming, setRenaming] = useState<string | null>(null);
 	const [draft, setDraft] = useState("");
 	const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-	const [confirmReset, setConfirmReset] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	const safeSelected = Math.min(selected, Math.max(profiles.length - 1, 0));
@@ -100,15 +103,6 @@ export function ProfilePickerContent(
 				}
 				resolve(`__create__:${draft.trim()}`);
 			}
-			return;
-		}
-
-		if (confirmReset) {
-			if (key.name === "y") {
-				resolve(`__reset__:${confirmReset}`);
-				return;
-			}
-			setConfirmReset(null);
 			return;
 		}
 
@@ -177,10 +171,9 @@ export function ProfilePickerContent(
 			}
 			return;
 		}
-		if (key.name === "r") {
+		if (key.name === "r" || key.name === "l") {
 			if (!current) return;
-			setError(null);
-			setConfirmReset(current.name);
+			resolve(`__logins__:${current.name}`);
 			return;
 		}
 		if (key.name === "d") {
@@ -270,6 +263,11 @@ export function ProfilePickerContent(
 										(auto)
 									</text>
 								)}
+								{mixedAccounts(entry) && (
+									<text fg={isSel ? palette.textOnSelection : "yellow"}>
+										⚠ mixed emails
+									</text>
+								)}
 								{isActive && (
 									<text fg={isSel ? palette.textOnSelection : "green"}>
 										(active)
@@ -278,24 +276,6 @@ export function ProfilePickerContent(
 							</box>
 						);
 					})}
-				</box>
-			)}
-
-			{confirmReset && (
-				<box
-					border
-					borderStyle="rounded"
-					borderColor="red"
-					paddingX={1}
-					flexDirection="column"
-				>
-					<text fg="red">
-						Sign profile {confirmReset} out of every web provider? (y/n)
-					</text>
-					<text fg="gray">
-						This permanently deletes its Chrome directories — cookies, logins,
-						all of them. You will have to sign in again in each browser window.
-					</text>
 				</box>
 			)}
 
@@ -321,10 +301,17 @@ export function ProfilePickerContent(
 				<text fg="gray" marginTop={1}>
 					<em>
 						Enter to switch, n new, e rename, a auto-name from email, d delete,
-						r sign out, Esc cancel
+						r logins (sign in/out per provider), Esc cancel
 					</em>
 				</text>
 			)}
 		</box>
 	);
+}
+
+/** Some provider on this profile is signed in with another email. */
+function mixedAccounts(entry: BrowserProfile): boolean {
+	const emails = Object.values(entry.accounts ?? {});
+	const ref = entry.account ?? emails[0];
+	return !!ref && emails.some((email) => !sameAccountEmail(email, ref));
 }

@@ -1,5 +1,13 @@
 import type { AgentMode } from "@cline/core";
+import {
+	browserProfileDisplayName,
+	getActiveBrowserProfile,
+	listBrowserProfiles,
+	sameAccountEmail,
+	WEB_PROVIDER_BROWSERS,
+} from "@cline/llms";
 import { useTerminalDimensions } from "@opentui/react";
+import { useEffect, useState } from "react";
 import {
 	runSourceUpdateAction,
 	useSourceUpdate,
@@ -423,6 +431,7 @@ export function StatusBar(props: StatusBarProps) {
 			? `${pathPart.slice(0, pathMax - 3)}...`
 			: pathPart;
 	const speedText = formatSpeedStatsText({ ttftMs, tokensPerSecond });
+	const login = useProfileLogin(props.providerId);
 	return (
 		<box flexDirection="column" paddingX={1}>
 			<box flexDirection="row" justifyContent="space-between">
@@ -446,6 +455,16 @@ export function StatusBar(props: StatusBarProps) {
 					<text fg="gray">(Tab)</text>
 				</box>
 			</box>
+
+			{login && (
+				<box flexDirection="row" justifyContent="flex-end">
+					<text fg={login.mismatch ? "yellow" : "gray"}>
+						{login.mismatch ? "⚠ " : ""}profile {login.profile} ·{" "}
+						{login.email ?? "email not read yet"}
+						{login.mismatch ? ` (profile is ${login.meant})` : ""}
+					</text>
+				</box>
+			)}
 
 			{updatedTo && (
 				<box
@@ -492,4 +511,52 @@ export function StatusBar(props: StatusBarProps) {
 			)}
 		</box>
 	);
+}
+
+interface ProfileLogin {
+	profile: string;
+	email?: string;
+	meant?: string;
+	mismatch: boolean;
+}
+
+function readProfileLogin(providerId: string): ProfileLogin | undefined {
+	if (!WEB_PROVIDER_BROWSERS.some((b) => b.providerId === providerId)) {
+		return undefined;
+	}
+	try {
+		const name = getActiveBrowserProfile();
+		const entry = listBrowserProfiles().find((p) => p.name === name);
+		if (!entry) return undefined;
+		const email = entry.accounts?.[providerId];
+		const meant = entry.account;
+		return {
+			profile: browserProfileDisplayName(entry),
+			email,
+			meant,
+			mismatch: !!email && !!meant && !sameAccountEmail(email, meant),
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The email this terminal's profile is signed in with on `providerId`, as the
+ * provider last read it from the site. Re-read every few seconds: the hub
+ * records it after a turn or a login, in another process.
+ */
+function useProfileLogin(providerId: string): ProfileLogin | undefined {
+	const [login, setLogin] = useState(() => readProfileLogin(providerId));
+	useEffect(() => {
+		const refresh = () =>
+			setLogin((prev) => {
+				const next = readProfileLogin(providerId);
+				return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+			});
+		refresh();
+		const timer = setInterval(refresh, 5_000);
+		return () => clearInterval(timer);
+	}, [providerId]);
+	return login;
 }
