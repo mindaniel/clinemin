@@ -467,6 +467,17 @@ export function useBatchRunner(input: {
 	newChat: () => Promise<void>;
 	/** The model's input budget in tokens, when known (not used on web chats). */
 	maxInputTokens?: number;
+	/**
+	 * Opens the tick-box dialog for the rotation; resolves the profiles ticked
+	 * (in order) and the threshold, or null when cancelled.
+	 */
+	pickProfiles?: (state: {
+		profiles: { name: string; label?: string }[];
+		rotation: string[];
+		rotateAt: number;
+		current: string;
+		usage: Record<string, ProfileUsage>;
+	}) => Promise<{ rotation: string[]; rotateAt: number } | null>;
 }) {
 	const session = useSession();
 	const [enabled, setEnabled] = useState(false);
@@ -916,6 +927,39 @@ export function useBatchRunner(input: {
 		}
 	}, [activeProfile, input, log, note, putUsage, session, update]);
 
+	/** The tick-box dialog: pick the profiles to rotate and the threshold. */
+	const openPicker = useCallback(async () => {
+		const pick = input.pickProfiles;
+		if (!pick) return;
+		let profiles: { name: string; label?: string }[] = [];
+		try {
+			profiles = listBrowserProfiles().map((x) => ({
+				name: x.name,
+				label: x.label || x.account,
+			}));
+		} catch (e) {
+			note(`/runbatch: could not read the profiles: ${String(e)}`);
+			return;
+		}
+		const result = await pick({
+			profiles,
+			rotation: rotationRef.current,
+			rotateAt: rotateAtRef.current,
+			current: activeProfile(),
+			usage: usageRef.current,
+		});
+		if (!result) return;
+		setRotateAt(result.rotateAt);
+		rotateAtRef.current = result.rotateAt;
+		setRotation(result.rotation);
+		rotationRef.current = result.rotation;
+		note(
+			result.rotation.length
+				? `/runbatch: rotating ${result.rotation.join(" → ")} at ${result.rotateAt}% usage (or a limit notice); when all are spent the run waits for the first reset. Log: ${RUNBATCH_LOG_FILE}`
+				: "/runbatch: profile rotation off; the run stays on one profile.",
+		);
+	}, [activeProfile, input, note]);
+
 	/** `/runbatch [on|off|start|stop|clear|prompt|retry]`. */
 	const handleCommand = useCallback(
 		(arg: string) => {
@@ -986,6 +1030,10 @@ export function useBatchRunner(input: {
 					.map((x) => x.trim())
 					.filter(Boolean);
 				if (want.length === 0) {
+					if (input.pickProfiles) {
+						void openPicker();
+						return;
+					}
 					note(
 						rotationRef.current.length
 							? `/runbatch: rotating ${rotationRef.current.join(" → ")} at ${rotateAtRef.current}%. /runbatch profiles off stops rotating. Known profiles: ${known.join(", ")}.`
@@ -1043,7 +1091,7 @@ export function useBatchRunner(input: {
 				"/runbatch on|off|go|stop|clear|new|fresh [N|auto]|profiles a,b,c|profiles off|limit N|prompt|retry",
 			);
 		},
-		[enabled, input, note, reset, start],
+		[enabled, input, note, openPicker, reset, start],
 	);
 
 	/** Input submitted while batch mode is on. Returns true when consumed. */

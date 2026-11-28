@@ -162,8 +162,8 @@ export function BatchPanel(props: {
 				</text>
 				{rotation.length === 0 ? (
 					<text fg="gray">
-						(one profile: {props.currentProfile ?? "default"}) · /runbatch
-						profiles a,b,c rotates through logins
+						(one profile: {props.currentProfile ?? "default"}) · type profiles
+						to tick the logins to rotate through
 					</text>
 				) : (
 					<text>

@@ -39,6 +39,10 @@ import {
 	findCommandPaletteShortcut,
 } from "./components/dialogs/command-palette-items";
 import {
+	RotationDialogContent,
+	type RotationResult,
+} from "./components/dialogs/rotation-dialog";
+import {
 	SKILLS_MARKETPLACE_ACTION,
 	SKILLS_MARKETPLACE_URL,
 	SkillsPickerContent,
@@ -792,6 +796,16 @@ function App(props: TuiProps) {
 		verbatim: isWebChatProvider(props.config.providerId),
 		newChat: clearConversation,
 		maxInputTokens: resolveModelMaxInputTokens(props.config),
+		pickProfiles: async (state) => {
+			const result = await dialog.choice<RotationResult | null>({
+				closeOnEscape: true,
+				content: (ctx: ChoiceContext<RotationResult | null>) => (
+					<RotationDialogContent {...ctx} {...state} />
+				),
+			});
+			refocusTextareaRef.current();
+			return result ?? null;
+		},
 		setChatView: () => {
 			session.setHasSubmitted(true);
 			setAppView("chat");
