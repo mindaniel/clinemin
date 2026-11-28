@@ -171,7 +171,9 @@ describe("setBrowserProfileAccount", () => {
 		expect(setBrowserProfileAccount("work", "b@x.com")).toBe(false);
 		const entry = listBrowserProfiles().find((p) => p.name === "work");
 		expect(entry?.account).toBe("a@x.com");
-		expect(describeBrowserProfile(entry ?? { name: "work" })).toBe(
+		// New profiles are named after their account until given a name.
+		expect(describeBrowserProfile(entry ?? { name: "work" })).toBe("a@x.com");
+		expect(describeBrowserProfile({ name: "work", account: "a@x.com" })).toBe(
 			"work (a@x.com)",
 		);
 	});

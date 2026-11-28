@@ -17,7 +17,6 @@ import {
 	describeBrowserProfile,
 	getActiveBrowserProfile,
 	listBrowserProfiles,
-	setBrowserProfileAccount,
 	setBrowserProfileProviderAccount,
 } from "../tool-pipeline/browser-profiles";
 import { readBrowserVersion } from "../tool-pipeline/browser-visibility";
@@ -186,12 +185,8 @@ async function recordProfileAccountOnce(
 	accountChecked.set(profile, Date.now());
 	const email = await fetchAccountEmail(cdp, cdpSessionId);
 	if (!email) return;
-	// The live login, kept per provider; the profile's own account is only
-	// filled in when it has none (a re-login elsewhere must not rename it).
+	// DeepSeek's login names the profile, so this also moves its account.
 	setBrowserProfileProviderAccount(profile, "deepseek-web-v2", email);
-	if (!listBrowserProfiles().find((entry) => entry.name === profile)?.account) {
-		setBrowserProfileAccount(profile, email);
-	}
 }
 
 /**
@@ -299,7 +294,6 @@ export async function watchDeepSeekLogin(input: {
 				if (!masked) continue;
 				const account =
 					typed && matchesMaskedEmail(typed, masked) ? typed : masked;
-				setBrowserProfileAccount(profile, account);
 				setBrowserProfileProviderAccount(profile, "deepseek-web-v2", account);
 				const entry = listBrowserProfiles().find((p) => p.name === profile);
 				return entry ? describeBrowserProfile(entry) : undefined;

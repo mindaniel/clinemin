@@ -55,8 +55,10 @@ describe("per-provider accounts", () => {
 			"claude-web": "a@x.com",
 			"deepseek-web-v2": "b@y.com",
 		});
-		// The first one names the profile; a later different one does not.
-		expect(entry("w")?.account).toBe("a@x.com");
+		// DeepSeek's login names the profile; other providers do not move it.
+		expect(entry("w")?.account).toBe("b@y.com");
+		setBrowserProfileProviderAccount("w", "claude-web", "z@x.com");
+		expect(entry("w")?.account).toBe("b@y.com");
 	});
 
 	it("overwrites with a new login but keeps a full address over its mask", () => {
@@ -80,5 +82,18 @@ describe("per-provider accounts", () => {
 		});
 		expect(entry("w")?.accounts).toBeUndefined();
 		expect(entry("w")?.account).toBeUndefined();
+	});
+
+	it("follows a new DeepSeek login with the profile's account", () => {
+		createBrowserProfile("w");
+		setBrowserProfileProviderAccount("w", "deepseek-web-v2", "a@x.com");
+		setBrowserProfileProviderAccount("w", "claude-web", "c@x.com");
+		expect(entry("w")?.account).toBe("a@x.com");
+		setBrowserProfileProviderAccount("w", "deepseek-web-v2", "bb@y.com");
+		expect(entry("w")?.account).toBe("bb@y.com");
+		// Its mask does not undo the full address.
+		setBrowserProfileProviderAccount("w", "deepseek-web-v2", "b***@y.com");
+		expect(entry("w")?.account).toBe("bb@y.com");
+		expect(entry("w")?.autoLabel).toBe(true);
 	});
 });

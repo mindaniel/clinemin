@@ -467,6 +467,8 @@ export function createBrowserProfile(rawName: string): BrowserProfile {
 		name,
 		portOffset: maxOffset + 1,
 		createdAt: new Date().toISOString(),
+		// Named after its DeepSeek login until the user gives it a name.
+		autoLabel: true,
 	};
 	writeStore([...store.profiles, created], store.storedActive);
 	return created;
@@ -521,10 +523,17 @@ export function sameAccountEmail(a: string, b: string): boolean {
 }
 
 /**
+ * The provider whose login names the profile: signing DeepSeek in with
+ * another email moves the profile's `account` (and so its auto name) to it.
+ */
+export const MAIN_ACCOUNT_PROVIDER = "deepseek-web-v2";
+
+/**
  * Record the email `providerId` is signed in with under `name`, as read from
  * the site. Always the live value, so a re-login with another account shows.
  * A masked reading does not replace a full address it matches. The profile's
- * own `account` is filled in from it when it has none yet.
+ * own `account` follows the main provider's login; any other provider only
+ * fills it in when it has none yet.
  */
 export function setBrowserProfileProviderAccount(
 	name: string,
@@ -536,25 +545,29 @@ export function setBrowserProfileProviderAccount(
 	const store = readStore();
 	const entry = store.profiles.find((profile) => profile.name === name);
 	if (!entry) return false;
-	const old = entry.accounts?.[providerId];
-	if (old === value) return false;
-	if (
-		old &&
+	const keepsFull = (old: string | undefined) =>
+		!!old &&
 		value.includes("*") &&
 		!old.includes("*") &&
-		sameAccountEmail(old, value)
-	) {
-		return false;
-	}
+		sameAccountEmail(old, value);
+	const old = entry.accounts?.[providerId];
+	const nextProvider = old === value || keepsFull(old) ? old : value;
+	const main = providerId === MAIN_ACCOUNT_PROVIDER;
+	const nextAccount = !entry.account
+		? value
+		: entry.account === value || keepsFull(entry.account)
+			? entry.account
+			: main ||
+					(entry.account.includes("*") &&
+						!value.includes("*") &&
+						sameAccountEmail(entry.account, value))
+				? value
+				: entry.account;
+	if (nextProvider === old && nextAccount === entry.account) return false;
 	const updated: BrowserProfile = {
 		...entry,
-		accounts: { ...entry.accounts, [providerId]: value },
-		...(!entry.account ||
-		(entry.account.includes("*") &&
-			!value.includes("*") &&
-			sameAccountEmail(entry.account, value))
-			? { account: value }
-			: {}),
+		accounts: { ...entry.accounts, [providerId]: nextProvider ?? value },
+		account: nextAccount,
 	};
 	writeStore(
 		store.profiles.map((profile) =>
@@ -855,7 +868,8 @@ export async function resetBrowserProfileData(
 	const all =
 		!only || WEB_PROVIDER_BROWSERS.every((b) => only.has(b.providerId));
 	clearBrowserProfileProviderAccounts(name, cleared, {
-		clearAccount: all && busy.length === 0,
+		clearAccount:
+			(all && busy.length === 0) || cleared.includes(MAIN_ACCOUNT_PROVIDER),
 	});
 	return { removed, closed, busy };
 }
