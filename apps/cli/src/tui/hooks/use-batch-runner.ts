@@ -388,7 +388,7 @@ export function isLimitNotice(reply: string): boolean {
 	return (
 		t.length > 0 &&
 		t.length < 600 &&
-		/(reached|hit) (your|the) [\w .-]{0,40}limit|usage limit|daily limit/i.test(
+		/(reached|hit) (your|the) [\w .-]{0,40}limit|usage limit|daily limit|out of (free )?messages/i.test(
 			t,
 		)
 	);

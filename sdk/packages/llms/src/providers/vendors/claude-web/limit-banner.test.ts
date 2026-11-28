@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseClaudeLimitBanner, parseStoredClaudeLimit } from "./capture";
+import {
+	parseClaudeLimitBanner,
+	parseStoredClaudeLimit,
+	spentLimitNotice,
+} from "./capture";
 
 describe("parseClaudeLimitBanner", () => {
 	const now = new Date(2026, 10, 28, 22, 30).getTime();
@@ -46,5 +50,25 @@ describe("parseStoredClaudeLimit", () => {
 
 	it("drops a reading whose window has reset", () => {
 		expect(parseStoredClaudeLimit(raw, 1795921801_000)).toBeUndefined();
+	});
+});
+
+describe("spentLimitNotice", () => {
+	it("picks the spent line of the banner", () => {
+		expect(
+			spentLimitNotice(
+				"You are out of free messages until tomorrow at 3:10 AM\nYou hit your 5-hour message limit. It resets at 3:10 AM, or you can upgrade for higher limits.",
+			),
+		).toBe(
+			"You hit your 5-hour message limit. It resets at 3:10 AM, or you can upgrade for higher limits.",
+		);
+	});
+
+	it("ignores a warning", () => {
+		expect(
+			spentLimitNotice(
+				"Over 90% of your 5-hour limit used · Resets at 3:10 AM",
+			),
+		).toBeUndefined();
 	});
 });

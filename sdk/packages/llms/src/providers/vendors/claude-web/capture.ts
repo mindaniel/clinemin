@@ -245,7 +245,7 @@ const READ_LIMIT_BANNER_EXPRESSION = `(() => {
 	try {
 		return document.body.innerText
 			.split(String.fromCharCode(10))
-			.filter((l) => /5-hour limit|out of (free )?messages|usage limit/i.test(l))
+			.filter((l) => /5-hour (message )?limit|out of (free )?messages|usage limit|hit your/i.test(l))
 			.slice(0, 5)
 			.join(String.fromCharCode(10));
 	} catch {
@@ -291,6 +291,39 @@ export function parseStoredClaudeLimit(
 		return { percent, resetsAt: new Date(resetMs).toISOString() };
 	} catch {
 		return undefined;
+	}
+}
+
+/** How long a turn waits before a limit banner counts as its answer. */
+const SPENT_NOTICE_AFTER_MS = 15_000;
+
+/**
+ * The line of a limit banner that says the account is spent ("You hit your
+ * 5-hour message limit. It resets at 3:10 AM", "You are out of free messages
+ * until ..."), or undefined. A warning ("Over 90% ...") is not one.
+ */
+export function spentLimitNotice(banner: string): string | undefined {
+	const lines = banner.split(/\r?\n/).map((l) => l.trim());
+	return (
+		lines.find((l) => /\bhit your [\w .-]{0,40}limit/i.test(l)) ??
+		lines.find((l) => /out of (?:free )?messages/i.test(l))
+	);
+}
+
+async function readLimitBannerText(
+	cdp: CdpClient,
+	cdpSessionId: string,
+): Promise<string> {
+	try {
+		const result = await cdp.send(
+			"Runtime.evaluate",
+			{ expression: READ_LIMIT_BANNER_EXPRESSION, returnByValue: true },
+			cdpSessionId,
+		);
+		const raw = result?.result?.value;
+		return typeof raw === "string" ? raw : "";
+	} catch {
+		return "";
 	}
 }
 
@@ -566,6 +599,7 @@ export async function sendAndCapture(
 	let domReplyText: string | undefined;
 	let rescueError: string | undefined;
 	let watchdogDone = false;
+	const waitStarted = Date.now();
 	void (async () => {
 		let settledSince: number | undefined;
 		let unreadablePolls = 0;
@@ -592,6 +626,22 @@ export async function sendAndCapture(
 			unreadablePolls = 0;
 			if (!isFinishedReply(state, baseline)) {
 				settledSince = undefined;
+				// A spent account: the page shows "You hit your 5-hour message
+				// limit" and no reply ever comes. Hand that notice back as the
+				// reply instead of waiting out the whole timeout.
+				if (Date.now() - waitStarted >= SPENT_NOTICE_AFTER_MS) {
+					const notice = spentLimitNotice(
+						await readLimitBannerText(cdp, cdpSessionId),
+					);
+					if (notice && !capturedBody && !watchdogDone) {
+						domReplyText = notice;
+						logger?.log?.(`[claude-web] limit reached: ${notice}`, {
+							severity: "warn",
+						});
+						bodyResolve?.();
+						return;
+					}
+				}
 				continue;
 			}
 			settledSince ??= Date.now();
