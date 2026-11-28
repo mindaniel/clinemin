@@ -192,23 +192,43 @@ const FETCH_USAGE_EXPRESSION = `(async () => {
 	}
 })()`;
 
-/** `{ five_hour: { utilization, resets_at } }` -> percent and reset time. */
-export function parseClaudeUsage(
-	raw: string,
-): { percent: number; resetsAt?: string } | undefined {
+/** Claude's usage: the five-hour window, plus the seven-day one when known. */
+export interface ClaudeSessionStatus {
+	percent: number;
+	resetsAt?: string;
+	weekPercent?: number;
+	weekResetsAt?: string;
+}
+
+/** A 0-100 utilisation (or a 0-1 fraction), rounded to one decimal. */
+function usagePercent(value: unknown): number | undefined {
+	if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+	// The endpoint reports 0-100; a 0-1 fraction is scaled like the SSE's.
+	const percent = value <= 1 && value > 0 ? value * 100 : value;
+	return Math.round(Math.max(0, Math.min(percent, 100)) * 10) / 10;
+}
+
+/**
+ * `{ five_hour: { utilization, resets_at }, seven_day: {...} }` -> percent and
+ * reset time of each window.
+ */
+export function parseClaudeUsage(raw: string): ClaudeSessionStatus | undefined {
 	try {
-		const data = JSON.parse(raw) as {
-			five_hour?: { utilization?: unknown; resets_at?: unknown } | null;
-		};
+		type Window = { utilization?: unknown; resets_at?: unknown } | null;
+		const data = JSON.parse(raw) as { five_hour?: Window; seven_day?: Window };
 		const window = data?.five_hour;
-		const value = window?.utilization;
-		if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-		// The endpoint reports 0-100; a 0-1 fraction is scaled like the SSE's.
-		const percent = value <= 1 && value > 0 ? value * 100 : value;
+		const percent = usagePercent(window?.utilization);
+		if (percent === undefined) return undefined;
+		const week = data?.seven_day;
+		const weekPercent = usagePercent(week?.utilization);
 		return {
-			percent: Math.round(Math.max(0, Math.min(percent, 100)) * 10) / 10,
+			percent,
 			...(typeof window?.resets_at === "string"
 				? { resetsAt: window.resets_at }
+				: {}),
+			...(weekPercent !== undefined ? { weekPercent } : {}),
+			...(weekPercent !== undefined && typeof week?.resets_at === "string"
+				? { weekResetsAt: week.resets_at }
 				: {}),
 		};
 	} catch {
@@ -219,7 +239,7 @@ export function parseClaudeUsage(
 export async function fetchClaudeSessionStatus(
 	cdp: CdpClient,
 	cdpSessionId: string,
-): Promise<{ percent: number; resetsAt?: string } | undefined> {
+): Promise<ClaudeSessionStatus | undefined> {
 	try {
 		const result = await cdp.send(
 			"Runtime.evaluate",
@@ -317,10 +337,7 @@ export async function sendAndCapture(
 	rateLimited?: boolean;
 	/** Raw JSON from a native `ask_user_input_v0` widget, when present. */
 	askUserInput?: string;
-	sessionStatus?: {
-		percent: number;
-		resetsAt?: string;
-	};
+	sessionStatus?: ClaudeSessionStatus;
 	rawBody: string;
 }> {
 	const debugLog = (msg: string) => {
@@ -552,12 +569,7 @@ export async function sendAndCapture(
 
 	let fullText = "";
 	let askUserInput: string | undefined;
-	let sessionStatus:
-		| {
-				percent: number;
-				resetsAt?: string;
-		  }
-		| undefined;
+	let sessionStatus: ClaudeSessionStatus | undefined;
 	const finishReason: LanguageModelV2FinishReason = "stop";
 	let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 	consumeClaudeSse(
@@ -575,8 +587,17 @@ export async function sendAndCapture(
 		(json) => {
 			if (json) askUserInput = json;
 		},
-		(percent, resetsAt) => {
-			sessionStatus = { percent, resetsAt };
+		(percent, resetsAt, week) => {
+			sessionStatus = {
+				percent,
+				...(resetsAt ? { resetsAt } : {}),
+				...(week
+					? {
+							weekPercent: week.percent,
+							...(week.resetsAt ? { weekResetsAt: week.resetsAt } : {}),
+						}
+					: {}),
+			};
 			usage = {
 				...usage,
 				inputTokens: percent,

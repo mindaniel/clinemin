@@ -151,7 +151,7 @@ const TUI_LOCAL_COMMANDS: Array<{
 	{
 		name: "runbatch",
 		description:
-			"Batch mode: the prompt, then each batch file in the same chat; replies saved next to the batches; clear starts over in a new chat (/runbatch on|off|go|stop|clear)",
+			"Batch mode: the prompt, then each batch file in the same chat; replies saved next to the batches; clear starts over in a new chat; profiles a,b,c rotates logins at the usage limit (/runbatch on|off|go|stop|clear|profiles|limit N)",
 	},
 	{
 		name: "note",

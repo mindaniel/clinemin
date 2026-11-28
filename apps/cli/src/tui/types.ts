@@ -278,6 +278,9 @@ export type InlineStream = "text" | "reasoning" | undefined;
  */
 export interface WebSessionStatus {
 	percent?: number;
+	/** Claude Web: the seven-day window's share used, and when it resets. */
+	weekPercent?: number;
+	weekResetsAt?: string;
 	messagesRemaining?: number;
 	messagesTotal?: number;
 	resetsAt?: string;

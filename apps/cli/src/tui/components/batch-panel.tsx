@@ -1,5 +1,11 @@
 import path from "node:path";
-import type { BatchItem, BatchPrompt } from "../hooks/use-batch-runner";
+import {
+	type BatchItem,
+	type BatchPrompt,
+	clockTime,
+	describeUsage,
+	type ProfileUsage,
+} from "../hooks/use-batch-runner";
 import { palette } from "../palette";
 
 const MARK: Record<BatchItem["status"], string> = {
@@ -27,8 +33,17 @@ export function BatchPanel(props: {
 	freshEvery: number;
 	/** The interval follows the provider (no `fresh N` given). */
 	freshAuto?: boolean;
+	/** Profiles the run rotates through, in order (empty: no rotation). */
+	rotation?: string[];
+	usage?: Record<string, ProfileUsage>;
+	rotateAt?: number;
+	currentProfile?: string;
+	/** Epoch ms the run is waiting for (every profile spent). */
+	waitUntil?: number | null;
 }) {
 	const { prompt, batches, running, freshEvery, freshAuto } = props;
+	const rotation = props.rotation ?? [];
+	const now = Date.now();
 	const chats =
 		freshEvery === 0
 			? "same chat until clear"
@@ -126,6 +141,41 @@ export function BatchPanel(props: {
 						<text fg="gray">… {batches.length - shown.length} more</text>
 					)}
 				</box>
+			</box>
+			<box
+				flexDirection="column"
+				border
+				borderStyle="rounded"
+				borderColor={props.waitUntil ? "yellow" : "gray"}
+				paddingX={1}
+			>
+				<text fg="gray">
+					<em>
+						Profiles
+						{rotation.length
+							? ` · rotate at ${props.rotateAt ?? 90}%`
+							: " · off"}
+						{props.waitUntil
+							? ` · all spent, waiting until ${clockTime(props.waitUntil)}`
+							: ""}
+					</em>
+				</text>
+				{rotation.length === 0 ? (
+					<text fg="gray">
+						(one profile: {props.currentProfile ?? "default"}) · /runbatch
+						profiles a,b,c rotates through logins
+					</text>
+				) : (
+					<text>
+						{rotation
+							.map((name) => {
+								const u = props.usage?.[name];
+								const spent = u?.fullUntil && u.fullUntil > now;
+								return `${name === props.currentProfile ? "▶ " : ""}${name} ${describeUsage(u)}${spent ? ` spent→${clockTime(u.fullUntil as number)}` : ""}`;
+							})
+							.join("   ")}
+					</text>
+				)}
 			</box>
 			<text fg="gray">
 				<em> {hint}</em>

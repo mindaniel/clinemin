@@ -44,7 +44,12 @@ export function readWebSessionStatus(
 	const record = metadata as Record<string, unknown>;
 	for (const providerId of PERCENT_LIMIT_PROVIDERS) {
 		const entry = record[providerId] as
-			| { sessionPercent?: unknown; sessionResetsAt?: unknown }
+			| {
+					sessionPercent?: unknown;
+					sessionResetsAt?: unknown;
+					weekPercent?: unknown;
+					weekResetsAt?: unknown;
+			  }
 			| undefined;
 		if (
 			typeof entry?.sessionPercent === "number" &&
@@ -54,6 +59,13 @@ export function readWebSessionStatus(
 				percent: Math.max(0, Math.min(entry.sessionPercent, 100)),
 				...(typeof entry.sessionResetsAt === "string"
 					? { resetsAt: entry.sessionResetsAt }
+					: {}),
+				...(typeof entry.weekPercent === "number" &&
+				Number.isFinite(entry.weekPercent)
+					? { weekPercent: Math.max(0, Math.min(entry.weekPercent, 100)) }
+					: {}),
+				...(typeof entry.weekResetsAt === "string"
+					? { weekResetsAt: entry.weekResetsAt }
 					: {}),
 			};
 		}

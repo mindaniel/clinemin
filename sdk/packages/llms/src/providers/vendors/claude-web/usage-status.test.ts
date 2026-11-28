@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseClaudeUsage } from "./capture";
 
 describe("parseClaudeUsage", () => {
-	it("reads the five-hour window as a percentage", () => {
+	it("reads the five-hour and seven-day windows as percentages", () => {
 		expect(
 			parseClaudeUsage(
 				JSON.stringify({
@@ -10,7 +10,11 @@ describe("parseClaudeUsage", () => {
 					seven_day: { utilization: 12 },
 				}),
 			),
-		).toEqual({ percent: 59, resetsAt: "2026-11-25T18:30:00Z" });
+		).toEqual({
+			percent: 59,
+			resetsAt: "2026-11-25T18:30:00Z",
+			weekPercent: 12,
+		});
 	});
 
 	it("scales a 0-1 fraction", () => {

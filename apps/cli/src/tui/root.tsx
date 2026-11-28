@@ -986,6 +986,11 @@ function App(props: TuiProps) {
 				running={batchRunner.running}
 				freshEvery={batchRunner.freshEvery}
 				freshAuto={batchRunner.freshAuto}
+				rotation={batchRunner.rotation}
+				usage={batchRunner.usage}
+				rotateAt={batchRunner.rotateAt}
+				currentProfile={batchRunner.currentProfile}
+				waitUntil={batchRunner.waitUntil}
 			/>
 		) : undefined,
 		backgroundRuns: backgroundRuns.runs,

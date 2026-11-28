@@ -1,10 +1,16 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import {
+	getActiveBrowserProfile,
+	listBrowserProfiles,
+	setActiveBrowserProfile,
+} from "@cline/llms";
 import { RAW_WEB_MESSAGE_MARKER } from "@cline/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "../contexts/session-context";
-import type { ChatEntry } from "../types";
+import type { ChatEntry, WebSessionStatus } from "../types";
 
 /**
  * `/runbatch`: send the prompt as the first message, then each batch file as
@@ -34,10 +40,226 @@ import type { ChatEntry } from "../types";
  * `AUTO_FRESH_CONTEXT_RATIO` of the model's input budget, the next batch opens
  * a new chat with the prompt instead, before compaction (about 81%) would
  * summarise the prompt away.
+ *
+ * Profile rotation (`/runbatch profiles a,b,c`): each profile is a different
+ * web login. After every turn the provider's usage readout (Claude Web: the
+ * five-hour and seven-day windows) is recorded for the profile in use. Once it
+ * reaches `rotateAt` percent (90 by default), or the site answers with its
+ * limit notice, the run switches to the next profile in the list that is not
+ * spent, opens a new chat there and sends the prompt again. When every profile
+ * is spent the run waits until the earliest reset (plus a margin), then
+ * carries on in a new chat on that profile. `/runbatch stop` ends the wait.
+ *
+ * Every status line, plus each turn's usage reading, is appended to
+ * `~/.cline/data/logs/runbatch.log`, so a run left alone can be checked later.
  */
 
 /** Share of the model's input budget at which auto mode opens a new chat. */
 export const AUTO_FRESH_CONTEXT_RATIO = 0.6;
+
+/** Usage share at which a rotating run moves to the next profile. */
+export const DEFAULT_ROTATE_PERCENT = 90;
+/** Wait this long past a reset time before using the profile again. */
+export const RESET_MARGIN_MS = 2 * 60_000;
+const FIVE_HOURS_MS = 5 * 60 * 60_000;
+const ONE_DAY_MS = 24 * 60 * 60_000;
+/** A spent profile whose reset time is unknown (or past) is retried after this. */
+const UNKNOWN_RESET_RETRY_MS = 60 * 60_000;
+
+export const RUNBATCH_LOG_FILE = path.join(
+	os.homedir(),
+	".cline",
+	"data",
+	"logs",
+	"runbatch.log",
+);
+
+/** Last usage seen on one profile, and until when it is spent. */
+export interface ProfileUsage {
+	percent?: number;
+	resetsAt?: string;
+	weekPercent?: number;
+	weekResetsAt?: string;
+	/** Epoch ms before which the profile is not used. */
+	fullUntil?: number;
+	/** Epoch ms of the reading. */
+	checkedAt?: number;
+	/** Turns refused in a row with no batch saved in between. */
+	refusals?: number;
+}
+
+function parseTime(iso: string | undefined): number | undefined {
+	if (!iso) return undefined;
+	const t = Date.parse(iso);
+	return Number.isFinite(t) ? t : undefined;
+}
+
+/**
+ * When a profile at or over `threshold` may be used again (reset plus the
+ * margin), or undefined while it is under. A spent week outranks five hours.
+ */
+export function spentUntil(
+	u: ProfileUsage,
+	threshold: number,
+	now: number,
+): number | undefined {
+	const times: number[] = [];
+	if ((u.weekPercent ?? 0) >= threshold) {
+		times.push(parseTime(u.weekResetsAt) ?? now + ONE_DAY_MS);
+	}
+	if ((u.percent ?? 0) >= threshold) {
+		times.push(parseTime(u.resetsAt) ?? now + FIVE_HOURS_MS);
+	}
+	if (times.length === 0) return undefined;
+	// A reset time already past means the reading is stale: try again soon
+	// rather than at once, so a refusing site cannot spin the loop.
+	return Math.max(Math.max(...times) + RESET_MARGIN_MS, now + 60_000);
+}
+
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/**
+ * What a limit notice says: whether it is the weekly cap, and the reset time
+ * it names, if any ("resets Mon 9:00 AM", "check back at 5 PM", "resets in 3
+ * hours"). Times are local; a time already past today means the next one.
+ */
+export function readLimitNotice(
+	text: string,
+	now: number,
+): { weekly: boolean; resetAt?: number } {
+	const t = text.toLowerCase();
+	const weekly = /week|7[- ]day|seven[- ]day/.test(t);
+	const inHours =
+		/\bin\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/.exec(t);
+	if (inHours) {
+		const n = Number(inHours[1]);
+		const ms = /^m/.test(inHours[2] as string) ? n * 60_000 : n * 3_600_000;
+		return { weekly, resetAt: now + ms };
+	}
+	const m =
+		/(?:resets?|reset at|until|back at|back on|available|try again)[^0-9]{0,24}?(?:\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?,?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(
+			t,
+		);
+	if (!m) return { weekly };
+	let hour = Number(m[2]);
+	const min = Number(m[3] ?? 0);
+	const ampm = m[4];
+	if (ampm === "pm" && hour < 12) hour += 12;
+	if (ampm === "am" && hour === 12) hour = 0;
+	if (!ampm && !m[3]) return { weekly }; // a bare number is not a time
+	if (hour > 23 || min > 59) return { weekly };
+	const d = new Date(now);
+	d.setHours(hour, min, 0, 0);
+	const day = m[1] ? WEEKDAYS.indexOf(m[1]) : -1;
+	if (day >= 0) {
+		let add = (day - d.getDay() + 7) % 7;
+		if (add === 0 && d.getTime() <= now) add = 7;
+		d.setDate(d.getDate() + add);
+	} else if (d.getTime() <= now) {
+		d.setDate(d.getDate() + 1);
+	}
+	return { weekly, resetAt: d.getTime() };
+}
+
+/**
+ * When a profile that refused a turn may be tried again.
+ *
+ * In order: the reset the notice names; a weekly cap (said by the notice or
+ * by the reading) waits for the week's reset, or a day when unknown; otherwise
+ * the five-hour reset. A profile refused again with no batch saved since its
+ * last free time is probably on its weekly cap even when nothing says so, so
+ * each repeat waits longer (12 h, then 24 h) instead of retrying every five
+ * hours all week.
+ */
+export function refusedUntil(
+	u: ProfileUsage,
+	notice: string,
+	threshold: number,
+	now: number,
+): { until: number; weekly: boolean; refusals: number } {
+	const refusals = (u.refusals ?? 0) + 1;
+	const said = readLimitNotice(notice, now);
+	const weekReset = parseTime(u.weekResetsAt);
+	const weekly =
+		said.weekly ||
+		(u.weekPercent ?? 0) >= threshold ||
+		// Refused straight after the five-hour window reset: the week is out.
+		refusals >= 2;
+	let until: number;
+	if (said.resetAt && said.resetAt > now) {
+		until = said.resetAt + RESET_MARGIN_MS;
+	} else if (weekly && weekReset && weekReset > now) {
+		until = weekReset + RESET_MARGIN_MS;
+	} else if (said.weekly || (u.weekPercent ?? 0) >= threshold) {
+		until = now + ONE_DAY_MS;
+	} else {
+		const reset = parseTime(u.resetsAt);
+		until =
+			reset && reset > now
+				? reset + RESET_MARGIN_MS
+				: now + UNKNOWN_RESET_RETRY_MS;
+	}
+	if (refusals >= 2 && !said.resetAt) {
+		const floor = now + (refusals === 2 ? 12 : 24) * 60 * 60_000;
+		until = Math.max(until, floor);
+	}
+	return { until: Math.max(until, now + 60_000), weekly, refusals };
+}
+
+function usable(u: ProfileUsage | undefined, now: number): boolean {
+	return !(u?.fullUntil && u.fullUntil > now);
+}
+
+/**
+ * The profile to use now: `current` if it is in the list and not spent,
+ * otherwise the first one after it (wrapping) that is not spent.
+ */
+export function pickProfile(
+	rotation: string[],
+	current: string,
+	usage: Record<string, ProfileUsage>,
+	now: number,
+): string | undefined {
+	const at = rotation.indexOf(current);
+	if (at >= 0 && usable(usage[current], now)) return current;
+	for (let i = 1; i <= rotation.length; i++) {
+		const name = rotation[(at + i + rotation.length) % rotation.length];
+		if (name && usable(usage[name], now)) return name;
+	}
+	return undefined;
+}
+
+/** The spent profile that frees up first. */
+export function earliestFree(
+	rotation: string[],
+	usage: Record<string, ProfileUsage>,
+): { name: string; at: number } | undefined {
+	let best: { name: string; at: number } | undefined;
+	for (const name of rotation) {
+		const at = usage[name]?.fullUntil;
+		if (at && (!best || at < best.at)) best = { name, at };
+	}
+	return best;
+}
+
+/** `63% (week 20%)`, or `?` before any reading. */
+export function describeUsage(u: ProfileUsage | undefined): string {
+	if (typeof u?.percent !== "number") return "?";
+	return `${Math.round(u.percent)}%${typeof u.weekPercent === "number" ? ` (week ${Math.round(u.weekPercent)}%)` : ""}`;
+}
+
+/** `15:30`, or `Sat 15:30` when not today. */
+export function clockTime(ms: number): string {
+	const d = new Date(ms);
+	const sameDay = d.toDateString() === new Date().toDateString();
+	return sameDay
+		? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+		: d.toLocaleString([], {
+				weekday: "short",
+				hour: "2-digit",
+				minute: "2-digit",
+			});
+}
 
 export type BatchStatus = "pending" | "running" | "done" | "error";
 
@@ -280,11 +502,46 @@ export function useBatchRunner(input: {
 	const inChatRef = useRef(0);
 	// The last reply saved, to catch the page handing it back again.
 	const lastReplyRef = useRef<string | null>(null);
+	// Profile rotation: the order, the usage seen on each, the threshold.
+	const [rotation, setRotation] = useState<string[]>([]);
+	const rotationRef = useRef(rotation);
+	rotationRef.current = rotation;
+	const [usage, setUsage] = useState<Record<string, ProfileUsage>>({});
+	const usageRef = useRef(usage);
+	const [rotateAt, setRotateAt] = useState(DEFAULT_ROTATE_PERCENT);
+	const rotateAtRef = useRef(rotateAt);
+	rotateAtRef.current = rotateAt;
+	const activeProfile = useCallback((): string => {
+		try {
+			return getActiveBrowserProfile();
+		} catch {
+			return "default";
+		}
+	}, []);
+	const [currentProfile, setCurrentProfile] = useState<string>(activeProfile);
+	const [waitUntil, setWaitUntil] = useState<number | null>(null);
+	const statusRef = useRef<WebSessionStatus | null>(session.webSessionStatus);
+	statusRef.current = session.webSessionStatus;
+
+	const log = useCallback((text: string) => {
+		const line = `${new Date().toISOString()} ${text.replace(/\r?\n/g, " ")}\n`;
+		void mkdir(path.dirname(RUNBATCH_LOG_FILE), { recursive: true })
+			.then(() => appendFile(RUNBATCH_LOG_FILE, line, "utf8"))
+			.catch(() => {});
+	}, []);
 
 	const note = useCallback(
-		(text: string) => session.appendEntry({ kind: "status", text }),
-		[session],
+		(text: string) => {
+			log(text);
+			session.appendEntry({ kind: "status", text });
+		},
+		[log, session],
 	);
+
+	const putUsage = useCallback((name: string, u: ProfileUsage) => {
+		usageRef.current = { ...usageRef.current, [name]: u };
+		setUsage(usageRef.current);
+	}, []);
 
 	const update = useCallback((p: string, patch: Partial<BatchItem>) => {
 		setBatches((list) =>
@@ -341,12 +598,154 @@ export function useBatchRunner(input: {
 		stopRef.current = false;
 		setRunning(true);
 		let done = 0;
+		const rotating = () => rotationRef.current.length > 0;
+		setCurrentProfile(activeProfile());
+		log(
+			`run start: ${batchesRef.current.filter((b) => b.status === "pending").length} pending, profile ${activeProfile()}${rotating() ? `, rotation ${rotationRef.current.join(",")} at ${rotateAtRef.current}%` : ""}`,
+		);
+
+		/**
+		 * Record the usage reading the last turn produced for the profile in
+		 * use, when it produced one (`before` is the reading from before it).
+		 * Returns true when that profile is now spent.
+		 */
+		const recordUsage = (before: WebSessionStatus | null): boolean => {
+			const name = activeProfile();
+			const st = statusRef.current;
+			const now = Date.now();
+			if (st && st !== before && typeof st.percent === "number") {
+				const u: ProfileUsage = {
+					percent: st.percent,
+					...(st.resetsAt ? { resetsAt: st.resetsAt } : {}),
+					...(typeof st.weekPercent === "number"
+						? { weekPercent: st.weekPercent }
+						: {}),
+					...(st.weekResetsAt ? { weekResetsAt: st.weekResetsAt } : {}),
+					checkedAt: now,
+				};
+				const until = rotating()
+					? spentUntil(u, rotateAtRef.current, now)
+					: undefined;
+				if (until) u.fullUntil = until;
+				putUsage(name, u);
+				log(
+					`usage ${name}: ${describeUsage(u)}${u.resetsAt ? ` resets ${u.resetsAt}` : ""}${u.weekResetsAt ? ` week resets ${u.weekResetsAt}` : ""}`,
+				);
+				if (until) {
+					note(
+						`/runbatch: profile ${name} at ${describeUsage(u)}, over ${rotateAtRef.current}%; free again at ${clockTime(until)}.`,
+					);
+					return true;
+				}
+				return false;
+			}
+			if (!st || st === before) log(`usage ${name}: no new reading`);
+			return !usable(usageRef.current[name], now);
+		};
+
+		/**
+		 * Mark the profile in use spent after the site refused a turn
+		 * (`notice` is the reply text, when any). Weekly caps and repeat
+		 * refusals wait longer; see `refusedUntil`.
+		 */
+		const markRefused = (notice: string) => {
+			const name = activeProfile();
+			const now = Date.now();
+			const old = usageRef.current[name] ?? {};
+			const r = refusedUntil(old, notice, rotateAtRef.current, now);
+			// A reading taken this turn may already set a later time.
+			const until = Math.max(r.until, old.fullUntil ?? 0);
+			putUsage(name, {
+				...old,
+				fullUntil: until,
+				refusals: r.refusals,
+				...(r.weekly && typeof old.weekPercent !== "number"
+					? { weekPercent: 100 }
+					: {}),
+			});
+			const why = notice.trim()
+				? `"${notice.trim().replace(/\s+/g, " ").slice(0, 120)}"`
+				: "no reply";
+			note(
+				`/runbatch: profile ${name} refused the turn (${why})${r.weekly ? `, weekly limit${r.refusals >= 2 && !readLimitNotice(notice, now).weekly ? " likely (refused again after its reset)" : ""}` : ""}; free again at ${clockTime(until)}.`,
+			);
+		};
+
+		/**
+		 * With rotation on, move to a profile that is not spent, waiting for
+		 * the earliest reset when all are. A switch (or a wait) makes the next
+		 * batch open a new chat with the prompt. False when stopped meanwhile.
+		 */
+		const ensureProfile = async (): Promise<boolean> => {
+			if (!rotating()) return true;
+			const list = rotationRef.current;
+			const cur = activeProfile();
+			let pick = pickProfile(list, cur, usageRef.current, Date.now());
+			if (pick === cur) return true;
+			if (!pick) {
+				const free = earliestFree(list, usageRef.current);
+				if (!free) return true;
+				note(
+					`/runbatch: every profile is spent (${list.map((n) => `${n} ${describeUsage(usageRef.current[n])}`).join(", ")}). Waiting until ${clockTime(free.at)} for ${free.name}; /runbatch stop cancels.`,
+				);
+				setWaitUntil(free.at);
+				while (Date.now() < free.at) {
+					if (stopRef.current) {
+						setWaitUntil(null);
+						note("/runbatch: wait cancelled. Type go to carry on.");
+						return false;
+					}
+					await new Promise((r) => setTimeout(r, 1000));
+				}
+				setWaitUntil(null);
+				// Its window has reset: forget the old reading.
+				{
+					const old = usageRef.current[free.name] ?? {};
+					const weekReset = parseTime(old.weekResetsAt);
+					const weekOver = !weekReset || weekReset <= Date.now();
+					putUsage(free.name, {
+						checkedAt: Date.now(),
+						// The refusal streak stays, so a refusal right after this
+						// reset is read as the weekly cap.
+						...(old.refusals ? { refusals: old.refusals } : {}),
+						...(!weekOver && typeof old.weekPercent === "number"
+							? {
+									weekPercent: old.weekPercent,
+									weekResetsAt: old.weekResetsAt,
+								}
+							: {}),
+					});
+				}
+				pick = free.name;
+				note(`/runbatch: ${free.name} has reset, carrying on.`);
+			}
+			if (pick !== cur) {
+				try {
+					setActiveBrowserProfile(pick);
+				} catch (e) {
+					note(
+						`/runbatch: stopped, could not switch to profile ${pick}: ${e instanceof Error ? e.message : String(e)}`,
+					);
+					return false;
+				}
+				setCurrentProfile(pick);
+				note(
+					`/runbatch: switched to profile ${pick} (${describeUsage(usageRef.current[pick])}). If it is signed out, its Chrome waits for a login.`,
+				);
+			}
+			// A new chat with the prompt on the profile now in use.
+			promptSentRef.current = null;
+			return true;
+		};
+
 		try {
 			// One chat until clear/off/new: `go` after a stop carries on in it.
 			// `fresh N` also starts a new chat (prompt again) every N batches.
 			for (;;) {
 				const item = batchesRef.current.find((b) => b.status === "pending");
 				if (!item || stopRef.current) break;
+				if (!(await ensureProfile())) break;
+				if (stopRef.current) break;
 				const every = freshEveryRef.current;
 				const { used, max } = contextRef.current;
 				const contextFull =
@@ -377,6 +776,8 @@ export function useBatchRunner(input: {
 						text: `/runbatch ▶ new chat, sending the prompt (${new Date().toLocaleTimeString()})`,
 					};
 					session.appendEntry(promptMarker);
+					log(`prompt sent (new chat) on profile ${activeProfile()}`);
+					const ackBefore = statusRef.current;
 					await first(
 						batchMessage(p.text, input.verbatim, Date.now().toString(36)),
 					);
@@ -388,6 +789,12 @@ export function useBatchRunner(input: {
 					}
 					await new Promise((r) => setTimeout(r, 300));
 					const ack = replyAfter(entriesRef.current, promptMarker);
+					const ackSpent = recordUsage(ackBefore);
+					if (rotating() && (isLimitNotice(ack) || (!ack && ackSpent))) {
+						// The prompt was refused: the next profile sends it again.
+						markRefused(ack);
+						continue;
+					}
 					if (isLimitNotice(ack)) {
 						// The prompt was refused, so the next go sends it again.
 						note(
@@ -413,22 +820,42 @@ export function useBatchRunner(input: {
 					text: `/runbatch ▶ ${name} (${done + 1} of ${batchesRef.current.filter((b) => b.status !== "done").length})`,
 				};
 				session.appendEntry(marker);
+				log(`batch ${item.path} on profile ${activeProfile()}`);
+				const before = statusRef.current;
 				try {
 					await runTurn(batchMessage(content, input.verbatim));
 					inChatRef.current++;
 				} catch (e) {
 					update(item.path, { status: "error", detail: String(e) });
+					note(`/runbatch: stopped, ${name} failed: ${String(e)}`);
 					break;
 				}
 				// let the last streamed entries reach state
 				await new Promise((r) => setTimeout(r, 300));
 				const reply = replyAfter(entriesRef.current, marker);
+				const spent = recordUsage(before);
 				if (abortRef.current) {
 					update(item.path, { status: "pending" });
 					note(
 						"/runbatch: stopped (Esc). Type go to carry on from this batch.",
 					);
 					break;
+				}
+				const wrongNow = reply
+					? wrongReplyReason(content, reply, lastReplyRef.current)
+					: undefined;
+				if (
+					rotating() &&
+					(isLimitNotice(reply) || ((!reply || wrongNow) && spent))
+				) {
+					// Refused by the site: the batch stays pending and runs on the
+					// next profile, in a new chat with the prompt.
+					update(item.path, { status: "pending" });
+					log(
+						`batch ${name} not saved (${isLimitNotice(reply) ? "limit notice" : reply ? wrongNow : "no reply"}); rotating`,
+					);
+					markRefused(isLimitNotice(reply) ? reply : "");
+					continue;
 				}
 				if (isLimitNotice(reply)) {
 					update(item.path, { status: "pending" });
@@ -459,24 +886,35 @@ export function useBatchRunner(input: {
 				try {
 					await writeFile(out, `${reply}\n`, "utf8");
 					lastReplyRef.current = reply;
+					{
+						const prof = activeProfile();
+						const u = usageRef.current[prof];
+						if (u?.refusals) putUsage(prof, { ...u, refusals: 0 });
+					}
 					update(item.path, { status: "done", outPath: out });
 					note(
-						`/runbatch ✓ ${name} → ${path.basename(out)} (${reply.length} chars)`,
+						`/runbatch ✓ ${name} → ${path.basename(out)} (${reply.length} chars)${rotating() ? ` · ${activeProfile()} ${describeUsage(usageRef.current[activeProfile()])}` : ""}`,
 					);
 					done++;
 				} catch (e) {
 					update(item.path, { status: "error", detail: String(e) });
+					note(`/runbatch: ${name} reply not saved: ${String(e)}`);
 				}
 			}
+		} catch (e) {
+			note(
+				`/runbatch: stopped by an error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`,
+			);
 		} finally {
 			runningRef.current = false;
 			setRunning(false);
+			setWaitUntil(null);
 			const left = batchesRef.current.filter(
 				(b) => b.status === "pending",
 			).length;
 			note(`/runbatch: ${done} saved this run, ${left} pending.`);
 		}
-	}, [input, note, session, update]);
+	}, [activeProfile, input, log, note, putUsage, session, update]);
 
 	/** `/runbatch [on|off|start|stop|clear|prompt|retry]`. */
 	const handleCommand = useCallback(
@@ -540,6 +978,52 @@ export function useBatchRunner(input: {
 				);
 				return;
 			}
+			const pm = /^profiles?(?:\s+(.*))?$/.exec(a);
+			if (pm) {
+				const known = listBrowserProfiles().map((x) => x.name);
+				const want = (pm[1] ?? "")
+					.split(/[\s,]+/)
+					.map((x) => x.trim())
+					.filter(Boolean);
+				if (want.length === 0) {
+					note(
+						rotationRef.current.length
+							? `/runbatch: rotating ${rotationRef.current.join(" → ")} at ${rotateAtRef.current}%. /runbatch profiles off stops rotating. Known profiles: ${known.join(", ")}.`
+							: `/runbatch: no rotation. /runbatch profiles ${known.join(",")} rotates through them.`,
+					);
+					return;
+				}
+				if (want.length === 1 && /^(off|none|clear)$/.test(want[0] as string)) {
+					setRotation([]);
+					rotationRef.current = [];
+					note(
+						"/runbatch: profile rotation off; the run stays on one profile.",
+					);
+					return;
+				}
+				const unknown = want.filter((x) => !known.includes(x));
+				if (unknown.length) {
+					note(
+						`/runbatch: unknown profile(s) ${unknown.join(", ")}. Known: ${known.join(", ")} (/profile creates one).`,
+					);
+					return;
+				}
+				const list = [...new Set(want)];
+				setRotation(list);
+				rotationRef.current = list;
+				note(
+					`/runbatch: rotating ${list.join(" → ")}: at ${rotateAtRef.current}% usage (or a limit notice) the next profile takes over in a new chat with the prompt; when all are spent the run waits for the first reset. Log: ${RUNBATCH_LOG_FILE}`,
+				);
+				return;
+			}
+			const lm = /^(?:limit|rotate)\s+(\d{1,3})%?$/.exec(a);
+			if (lm) {
+				const n = Math.max(1, Math.min(100, Number(lm[1])));
+				setRotateAt(n);
+				rotateAtRef.current = n;
+				note(`/runbatch: rotate to the next profile at ${n}% usage.`);
+				return;
+			}
 			if (a === "prompt") {
 				setPrompt(null);
 				note(
@@ -555,7 +1039,9 @@ export function useBatchRunner(input: {
 				);
 				return;
 			}
-			note("/runbatch on|off|go|stop|clear|new|fresh [N|auto]|prompt|retry");
+			note(
+				"/runbatch on|off|go|stop|clear|new|fresh [N|auto]|profiles a,b,c|profiles off|limit N|prompt|retry",
+			);
 		},
 		[enabled, input, note, reset, start],
 	);
@@ -570,7 +1056,11 @@ export function useBatchRunner(input: {
 				void start();
 				return true;
 			}
-			if (/^(clear|reset|off|stop|new|fresh(\s+(\d+|auto))?)$/i.test(t)) {
+			if (
+				/^(clear|reset|off|stop|new|fresh(\s+(\d+|auto))?|profiles?(\s+.*)?|limit\s+\d{1,3}%?)$/i.test(
+					t,
+				)
+			) {
 				handleCommand(t);
 				return true;
 			}
@@ -633,6 +1123,11 @@ export function useBatchRunner(input: {
 		running,
 		freshEvery,
 		freshAuto: freshOverride === null,
+		rotation,
+		usage,
+		rotateAt,
+		currentProfile,
+		waitUntil,
 		handleCommand,
 		handleInput,
 	};

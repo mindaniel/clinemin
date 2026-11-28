@@ -7,10 +7,16 @@ import type { ChatEntry } from "../types";
 import {
 	batchMessage,
 	byFileName,
+	earliestFree,
 	isLimitNotice,
 	parsePathList,
+	pickProfile,
+	RESET_MARGIN_MS,
+	readLimitNotice,
+	refusedUntil,
 	replyAfter,
 	replyPathFor,
+	spentUntil,
 	unrepliedBatches,
 	wrongReplyReason,
 } from "./use-batch-runner";
@@ -133,5 +139,158 @@ describe("wrongReplyReason", () => {
 		expect(
 			wrongReplyReason("plain batch", "plain answer", "other"),
 		).toBeUndefined();
+	});
+});
+
+describe("profile rotation", () => {
+	const now = Date.parse("2026-11-28T10:00:00Z");
+	const later = (min: number) => now + min * 60_000;
+
+	it("is not spent under the threshold", () => {
+		expect(spentUntil({ percent: 89 }, 90, now)).toBeUndefined();
+	});
+
+	it("is spent until the reset plus the margin", () => {
+		expect(
+			spentUntil(
+				{ percent: 91, resetsAt: new Date(later(120)).toISOString() },
+				90,
+				now,
+			),
+		).toBe(later(120) + RESET_MARGIN_MS);
+	});
+
+	it("waits for the week when the week is spent", () => {
+		expect(
+			spentUntil(
+				{
+					percent: 40,
+					resetsAt: new Date(later(60)).toISOString(),
+					weekPercent: 95,
+					weekResetsAt: new Date(later(3000)).toISOString(),
+				},
+				90,
+				now,
+			),
+		).toBe(later(3000) + RESET_MARGIN_MS);
+	});
+
+	it("never frees a spent profile at once on a stale reset", () => {
+		expect(
+			spentUntil(
+				{ percent: 100, resetsAt: new Date(later(-30)).toISOString() },
+				90,
+				now,
+			),
+		).toBe(later(1));
+	});
+
+	it("stays on the current profile, else takes the next free one", () => {
+		const list = ["a", "b", "c"];
+		expect(pickProfile(list, "a", {}, now)).toBe("a");
+		expect(pickProfile(list, "b", { b: { fullUntil: later(5) } }, now)).toBe(
+			"c",
+		);
+		expect(
+			pickProfile(
+				list,
+				"c",
+				{ c: { fullUntil: later(5) }, a: { fullUntil: later(5) } },
+				now,
+			),
+		).toBe("b");
+		// Outside the list: the first free one.
+		expect(pickProfile(list, "x", {}, now)).toBe("a");
+		// A profile whose time has passed is free again.
+		expect(pickProfile(list, "a", { a: { fullUntil: later(-1) } }, now)).toBe(
+			"a",
+		);
+	});
+
+	it("waits for the earliest reset when all are spent", () => {
+		const usage = {
+			a: { fullUntil: later(50) },
+			b: { fullUntil: later(20) },
+			c: { fullUntil: later(90) },
+		};
+		expect(pickProfile(["a", "b", "c"], "a", usage, now)).toBeUndefined();
+		expect(earliestFree(["a", "b", "c"], usage)).toEqual({
+			name: "b",
+			at: later(20),
+		});
+	});
+});
+
+describe("weekly limit", () => {
+	// Saturday 28 Nov 2026, 10:00 local time.
+	const now = new Date(2026, 10, 28, 10, 0).getTime();
+	const local = (d: number, h: number, m = 0) =>
+		new Date(2026, 10, d, h, m).getTime();
+
+	it("reads weekly notices and their reset time", () => {
+		expect(
+			readLimitNotice("You've hit your weekly limit. Resets Mon 9:00 AM", now),
+		).toEqual({ weekly: true, resetAt: local(30, 9) });
+		expect(readLimitNotice("5-hour limit reached ∙ resets 3pm", now)).toEqual({
+			weekly: false,
+			resetAt: local(28, 15),
+		});
+		// A time already past today is tomorrow's.
+		expect(
+			readLimitNotice(
+				"You've reached your daily limit. check back at 8:00 AM",
+				now,
+			).resetAt,
+		).toBe(local(29, 8));
+		expect(readLimitNotice("usage limit, resets in 3 hours", now).resetAt).toBe(
+			now + 3 * 3_600_000,
+		);
+		expect(readLimitNotice("usage limit reached", now)).toEqual({
+			weekly: false,
+		});
+	});
+
+	it("waits for the named reset of a weekly notice", () => {
+		const r = refusedUntil(
+			{ percent: 20 },
+			"Weekly limit reached, resets Mon 9:00 AM",
+			90,
+			now,
+		);
+		expect(r.weekly).toBe(true);
+		expect(r.until).toBe(local(30, 9) + RESET_MARGIN_MS);
+	});
+
+	it("waits a day for a weekly notice with no time", () => {
+		const r = refusedUntil(
+			{},
+			"You've reached your weekly usage limit",
+			90,
+			now,
+		);
+		expect(r).toMatchObject({ weekly: true, until: now + 24 * 3_600_000 });
+	});
+
+	it("uses the week reset from the reading", () => {
+		const weekResetsAt = new Date(local(2 + 30, 6)).toISOString();
+		const r = refusedUntil(
+			{ percent: 30, weekPercent: 100, weekResetsAt },
+			"",
+			90,
+			now,
+		);
+		expect(r.until).toBe(Date.parse(weekResetsAt) + RESET_MARGIN_MS);
+	});
+
+	it("backs off when refused again right after a reset", () => {
+		const resetsAt = new Date(now + 60 * 60_000).toISOString();
+		const first = refusedUntil({ resetsAt }, "", 90, now);
+		expect(first).toMatchObject({ weekly: false, refusals: 1 });
+		expect(first.until).toBe(Date.parse(resetsAt) + RESET_MARGIN_MS);
+		const second = refusedUntil({ refusals: 1, resetsAt }, "", 90, now);
+		expect(second).toMatchObject({ weekly: true, refusals: 2 });
+		expect(second.until).toBe(now + 12 * 3_600_000);
+		const third = refusedUntil({ refusals: 2 }, "", 90, now);
+		expect(third.until).toBe(now + 24 * 3_600_000);
 	});
 });

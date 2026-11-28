@@ -205,7 +205,11 @@ export function consumeClaudeSse(
 		totalTokens: number;
 	}) => void,
 	onAskUserInput?: (json: string) => void,
-	onSessionPercent?: (percent: number, resetsAt?: string) => void,
+	onSessionPercent?: (
+		percent: number,
+		resetsAt?: string,
+		week?: { percent: number; resetsAt?: string },
+	) => void,
 ): void {
 	try {
 		// Claude SSE parsing: Anthropic content block format.
@@ -337,9 +341,27 @@ export function consumeClaudeSse(
 					Number.isFinite(resolvedPercent) &&
 					resolvedPercent >= 0
 				) {
+					// The seven-day window, when the event carries one, so a
+					// caller can tell a spent week from a spent five hours.
+					const window7d = parsed.message_limit?.windows?.["7d"];
+					const week =
+						typeof window7d?.utilization === "number" &&
+						Number.isFinite(window7d.utilization)
+							? {
+									percent: Math.round(window7d.utilization * 1000) / 10,
+									...(typeof window7d.resets_at === "number"
+										? {
+												resetsAt: new Date(
+													window7d.resets_at * 1000,
+												).toISOString(),
+											}
+										: {}),
+								}
+							: undefined;
 					onSessionPercent(
 						resolvedPercent,
 						typeof resolvedResetsAt === "string" ? resolvedResetsAt : undefined,
+						week,
 					);
 				}
 			}

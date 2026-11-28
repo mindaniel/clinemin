@@ -53,7 +53,11 @@ import {
 	setActiveClaudeCdpSessionId,
 	setActiveClaudeTargetId,
 } from "./browser";
-import { fetchClaudeSessionStatus, sendAndCapture } from "./capture";
+import {
+	type ClaudeSessionStatus,
+	fetchClaudeSessionStatus,
+	sendAndCapture,
+} from "./capture";
 import {
 	chatKeyFromPrompt,
 	extractClaudeSessionId,
@@ -76,10 +80,7 @@ interface ClaudeCompletionResult {
 	toolCalls: { name: string; arguments: Record<string, unknown> }[];
 	usage: { inputTokens: number; outputTokens: number; totalTokens: number };
 	retryPrompt?: string;
-	sessionStatus?: {
-		percent: number;
-		resetsAt?: string;
-	};
+	sessionStatus?: ClaudeSessionStatus;
 }
 
 function lastUserText(prompt: LanguageModelV2Prompt): string {
@@ -338,7 +339,9 @@ function createClaudeWebModel(
 	};
 
 	let lastSentUserMessage = "";
-	let lastSessionStatus: ClaudeCompletionResult["sessionStatus"];
+	// Last usage Claude reported, per Chrome profile: after a `/profile` switch
+	// the other account's figure must not stand in for this one's.
+	const lastSessionStatus = new Map<string, ClaudeSessionStatus>();
 
 	async function runCompletionWithOptions(
 		options: LanguageModelV2CallOptions,
@@ -551,15 +554,30 @@ function createClaudeWebModel(
 		// `message_limit` event, so it has no percentage of its own. Showing the
 		// last one Claude reported beats falling back to a token count against a
 		// window that means nothing for this provider.
-		if (!parsed.sessionStatus) {
-			// Claude sends `message_limit` on some replies only; ask its usage
-			// endpoint for the rest.
-			parsed.sessionStatus = await fetchClaudeSessionStatus(cdp, cdpSessionId);
+		if (
+			!parsed.sessionStatus ||
+			parsed.sessionStatus.weekPercent === undefined
+		) {
+			// Claude sends `message_limit` on some replies only, and not always
+			// with the seven-day window; ask its usage endpoint for the rest.
+			const fetched = await fetchClaudeSessionStatus(cdp, cdpSessionId);
+			parsed.sessionStatus = parsed.sessionStatus
+				? {
+						...parsed.sessionStatus,
+						...(fetched?.weekPercent !== undefined
+							? { weekPercent: fetched.weekPercent }
+							: {}),
+						...(fetched?.weekResetsAt
+							? { weekResetsAt: fetched.weekResetsAt }
+							: {}),
+					}
+				: fetched;
 		}
+		const statusKey = runtimeConfig.profileDir ?? "";
 		if (parsed.sessionStatus) {
-			lastSessionStatus = parsed.sessionStatus;
-		} else if (lastSessionStatus) {
-			parsed.sessionStatus = lastSessionStatus;
+			lastSessionStatus.set(statusKey, parsed.sessionStatus);
+		} else {
+			parsed.sessionStatus = lastSessionStatus.get(statusKey);
 		}
 		return parsed;
 	}
@@ -600,6 +618,12 @@ function createClaudeWebModel(
 										sessionPercent: sessionStatus.percent,
 										...(sessionStatus.resetsAt
 											? { sessionResetsAt: sessionStatus.resetsAt }
+											: {}),
+										...(sessionStatus.weekPercent !== undefined
+											? { weekPercent: sessionStatus.weekPercent }
+											: {}),
+										...(sessionStatus.weekResetsAt
+											? { weekResetsAt: sessionStatus.weekResetsAt }
 											: {}),
 									},
 								},
@@ -658,6 +682,12 @@ function createClaudeWebModel(
 									sessionPercent: sessionStatus.percent,
 									...(sessionStatus.resetsAt
 										? { sessionResetsAt: sessionStatus.resetsAt }
+										: {}),
+									...(sessionStatus.weekPercent !== undefined
+										? { weekPercent: sessionStatus.weekPercent }
+										: {}),
+									...(sessionStatus.weekResetsAt
+										? { weekResetsAt: sessionStatus.weekResetsAt }
 										: {}),
 								},
 							},
