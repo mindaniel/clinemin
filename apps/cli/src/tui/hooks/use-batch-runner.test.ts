@@ -8,6 +8,8 @@ import {
 	batchMessage,
 	byFileName,
 	earliestFree,
+	errorsAfter,
+	isChatEndedError,
 	isLimitNotice,
 	parsePathList,
 	pickProfile,
@@ -18,6 +20,7 @@ import {
 	replyPathFor,
 	spentUntil,
 	unrepliedBatches,
+	webChatFreshTokens,
 	wrongReplyReason,
 } from "./use-batch-runner";
 
@@ -292,5 +295,29 @@ describe("weekly limit", () => {
 		expect(second.until).toBe(now + 12 * 3_600_000);
 		const third = refusedUntil({ refusals: 2 }, "", 90, now);
 		expect(third.until).toBe(now + 24 * 3_600_000);
+	});
+});
+
+describe("a web chat that grew too long", () => {
+	it("renews a Qwen chat at 400k tokens and leaves other providers alone", () => {
+		expect(webChatFreshTokens("qwen-web")).toBe(400_000);
+		expect(webChatFreshTokens("claude-web")).toBeUndefined();
+	});
+
+	it("reads Qwen's ended chat as an ended chat, not a limit", () => {
+		const marker: ChatEntry = { kind: "status", text: "/runbatch ▶ b.txt" };
+		const entries: ChatEntry[] = [
+			{ kind: "error", text: "older error" },
+			marker,
+			{
+				kind: "error",
+				text: 'qwen-web: Qwen sent no reply, only "The request is ended!" (chat ended).',
+			},
+		];
+		const errors = errorsAfter(entries, marker);
+		expect(errors).not.toContain("older error");
+		expect(isChatEndedError(errors)).toBe(true);
+		expect(isLimitNotice(errors)).toBe(false);
+		expect(isChatEndedError("Model returned empty response")).toBe(false);
 	});
 });

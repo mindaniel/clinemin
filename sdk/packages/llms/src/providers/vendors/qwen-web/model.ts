@@ -115,6 +115,15 @@ function buildQwenPrompt(
 	return messagesToPrompt(conversation, promptOptions);
 }
 
+/**
+ * The error for a turn Qwen answered with its own error event and no reply.
+ * `/runbatch` looks for "chat ended" in it to open a new chat on the same
+ * profile rather than rotate away from one that is not spent.
+ */
+export function qwenChatEndedMessage(serverError: string): string {
+	return `qwen-web: Qwen sent no reply, only "${serverError}" (chat ended). This usually means the chat is too long; start a new chat.`;
+}
+
 function createQwenWebModel(
 	modelId: string,
 	logger?: BasicLogger,
@@ -295,6 +304,18 @@ function createQwenWebModel(
 			);
 
 			debugLog(`Received response (${result.text.length} chars)`);
+
+			// No reply, only the site's error event. Returning the empty text
+			// made /runbatch read it as a spent account and rotate profiles,
+			// when the chat had only grown too long. Say what happened instead.
+			if (!result.text.trim() && result.serverError) {
+				logConversationTurn("qwen-web", chatKey, result.rawBody, {
+					text: "",
+					usage: result.usage,
+					finishReason: result.finishReason,
+				});
+				throw new Error(qwenChatEndedMessage(result.serverError));
+			}
 
 			if (functionTools.length === 0) {
 				finalText = result.text;

@@ -40,7 +40,10 @@ import {
 	resolveSharedHubOwnerContext,
 } from "../discovery/workspace";
 
-const HUB_STARTUP_TIMEOUT_MS = 8_000;
+// A source-run hub loads every provider and connector before it listens,
+// which took 10s on a busy machine; 8s timed /restart out on a hub that was
+// about to come up.
+const HUB_STARTUP_TIMEOUT_MS = 30_000;
 const HUB_STARTUP_POLL_MS = 200;
 const HUB_RETIRE_TIMEOUT_MS = 3_000;
 const HUB_RETIRE_POLL_MS = 100;

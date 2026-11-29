@@ -12,6 +12,12 @@ export function consumeQwenSse(
 		outputTokens: number;
 		totalTokens: number;
 	}) => void,
+	/**
+	 * The site's own error event, `data: {"error": "..."}`. Qwen sends
+	 * "The request is ended!" in place of a reply once a chat is too long
+	 * (seen at 585k to 630k input tokens). Not a usage limit.
+	 */
+	onServerError?: (message: string) => void,
 ): void {
 	try {
 		// Thinking-enabled replies tag each delta with `phase` ("think" vs
@@ -43,6 +49,7 @@ export function consumeQwenSse(
 					message?: { content?: string };
 				}[];
 				content?: string;
+				error?: unknown;
 				output?: string | { content?: string };
 				usage?: {
 					input_tokens?: number;
@@ -50,6 +57,10 @@ export function consumeQwenSse(
 					total_tokens?: number;
 				};
 			};
+
+			if (typeof record.error === "string" && record.error) {
+				onServerError?.(record.error);
+			}
 
 			for (const choice of Array.isArray(record.choices)
 				? record.choices

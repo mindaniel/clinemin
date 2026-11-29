@@ -55,7 +55,11 @@ import { useAccountDialog } from "./hooks/use-account-dialog";
 import { useAgentEventHandlers } from "./hooks/use-agent-events";
 import { useAutocomplete } from "./hooks/use-autocomplete";
 import { useBackgroundRuns } from "./hooks/use-background-runs";
-import { type BatchRunner, useBatchRunner } from "./hooks/use-batch-runner";
+import {
+	type BatchRunner,
+	useBatchRunner,
+	webChatFreshTokens,
+} from "./hooks/use-batch-runner";
 import { useConfigPanel } from "./hooks/use-config-panel";
 import { useLocalCommandActions } from "./hooks/use-local-command-actions";
 import { useMcpManager } from "./hooks/use-mcp-manager";
@@ -796,6 +800,7 @@ function App(props: TuiProps) {
 		verbatim: isWebChatProvider(props.config.providerId),
 		newChat: clearConversation,
 		maxInputTokens: resolveModelMaxInputTokens(props.config),
+		webChatTokenLimit: webChatFreshTokens(props.config.providerId),
 		pickProfiles: async (state) => {
 			const result = await dialog.choice<RotationResult | null>({
 				closeOnEscape: true,

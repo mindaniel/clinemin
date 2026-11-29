@@ -57,6 +57,29 @@ import type { ChatEntry, WebSessionStatus } from "../types";
 /** Share of the model's input budget at which auto mode opens a new chat. */
 export const AUTO_FRESH_CONTEXT_RATIO = 0.6;
 
+/**
+ * Input tokens at which a web chat is renewed, by provider. A web chat keeps
+ * its history on the site and its input grows with every batch. Qwen gets slow
+ * well before it ends a chat outright with "The request is ended!" (seen at
+ * 585k to 630k), so it starts over at 400k.
+ */
+const WEB_CHAT_FRESH_TOKENS: Record<string, number> = {
+	"qwen-web": 400_000,
+};
+
+/** The input size at which /runbatch renews `providerId`'s web chat, if any. */
+export function webChatFreshTokens(providerId: string): number | undefined {
+	return WEB_CHAT_FRESH_TOKENS[providerId];
+}
+
+/**
+ * A turn error saying the site ended the chat (too long), not that the
+ * account is spent. See `qwenChatEndedMessage` in qwen-web.
+ */
+export function isChatEndedError(text: string): boolean {
+	return /\(chat ended\)|the request is ended/i.test(text);
+}
+
 /** Usage share at which a rotating run moves to the next profile. */
 export const DEFAULT_ROTATE_PERCENT = 90;
 /** Wait this long past a reset time before using the profile again. */
@@ -433,8 +456,8 @@ export function wrongReplyReason(
 	return undefined;
 }
 
-/** Assistant text written after `marker` (an entry object in the list). */
-export function replyAfter(entries: ChatEntry[], marker: ChatEntry): string {
+/** Index of `marker` in `entries` (the newest match), or -1. */
+function markerIndex(entries: ChatEntry[], marker: ChatEntry): number {
 	// appendEntry stores a copy (it stamps the mode), so match by kind and text
 	// too; the newest match wins when a batch is run again.
 	const same = (e: ChatEntry) =>
@@ -445,6 +468,25 @@ export function replyAfter(entries: ChatEntry[], marker: ChatEntry): string {
 			e.text === marker.text);
 	let start = entries.length - 1;
 	while (start >= 0 && !same(entries[start] as ChatEntry)) start--;
+	return start;
+}
+
+/** Error text written after `marker`. */
+export function errorsAfter(entries: ChatEntry[], marker: ChatEntry): string {
+	const start = markerIndex(entries, marker);
+	if (start < 0) return "";
+	return entries
+		.slice(start + 1)
+		.filter(
+			(e): e is Extract<ChatEntry, { kind: "error" }> => e.kind === "error",
+		)
+		.map((e) => e.text)
+		.join("\n");
+}
+
+/** Assistant text written after `marker` (an entry object in the list). */
+export function replyAfter(entries: ChatEntry[], marker: ChatEntry): string {
+	const start = markerIndex(entries, marker);
 	if (start < 0) return "";
 	return entries
 		.slice(start + 1)
@@ -467,6 +509,8 @@ export function useBatchRunner(input: {
 	newChat: () => Promise<void>;
 	/** The model's input budget in tokens, when known (not used on web chats). */
 	maxInputTokens?: number;
+	/** Web chats: input tokens at which the next batch opens a new chat. */
+	webChatTokenLimit?: number;
 	/**
 	 * Opens the tick-box dialog for the rotation; resolves the profiles ticked
 	 * (in order) and the threshold, or null when cancelled.
@@ -511,6 +555,9 @@ export function useBatchRunner(input: {
 	const freshEveryRef = useRef(freshEvery);
 	freshEveryRef.current = freshEvery;
 	const inChatRef = useRef(0);
+	// The batch a "chat ended" error already moved to a new chat, so a second
+	// one in the new chat is read the usual way.
+	const endedRetryRef = useRef<string | null>(null);
 	// The last reply saved, to catch the page handing it back again.
 	const lastReplyRef = useRef<string | null>(null);
 	// Profile rotation: the order, the usage seen on each, the threshold.
@@ -766,16 +813,27 @@ export function useBatchRunner(input: {
 					typeof max === "number" &&
 					max > 0 &&
 					used >= max * AUTO_FRESH_CONTEXT_RATIO;
+				const webCap = input.webChatTokenLimit;
+				const webChatFull =
+					input.verbatim &&
+					inChatRef.current > 0 &&
+					typeof webCap === "number" &&
+					used >= webCap;
 				if (contextFull) {
 					note(
 						`/runbatch: context at ${Math.round((used / max) * 100)}%, starting a new chat with the prompt.`,
+					);
+				} else if (webChatFull) {
+					note(
+						`/runbatch: chat at ${Math.round(used / 1000)}k tokens (limit ${Math.round(webCap / 1000)}k), starting a new chat with the prompt.`,
 					);
 				}
 				if (
 					promptSentRef.current === null ||
 					promptSentRef.current !== p.text ||
 					(every > 0 && inChatRef.current >= every) ||
-					contextFull
+					contextFull ||
+					webChatFull
 				) {
 					await input.newChat();
 					input.setChatView();
@@ -853,6 +911,21 @@ export function useBatchRunner(input: {
 						"/runbatch: stopped (Esc). Type go to carry on from this batch.",
 					);
 					break;
+				}
+				if (
+					!reply &&
+					endedRetryRef.current !== item.path &&
+					isChatEndedError(errorsAfter(entriesRef.current, marker))
+				) {
+					// The site ended a chat that grew too long. The profile is not
+					// spent: same profile, new chat with the prompt, same batch.
+					endedRetryRef.current = item.path;
+					update(item.path, { status: "pending" });
+					promptSentRef.current = null;
+					note(
+						`/runbatch: the site ended the chat (too long) on ${name}; new chat with the prompt on profile ${activeProfile()}, same batch.`,
+					);
+					continue;
 				}
 				const wrongNow = reply
 					? wrongReplyReason(content, reply, lastReplyRef.current)

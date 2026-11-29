@@ -38,6 +38,8 @@ export async function sendAndCapture(
 	usage: { inputTokens: number; outputTokens: number; totalTokens: number };
 	rateLimited?: boolean;
 	rawBody: string;
+	/** The site's error event in place of a reply, if it sent one. */
+	serverError?: string;
 }> {
 	const debugLog = (msg: string) => {
 		if (config.debug) logger?.debug(`[qwen-web] ${msg}`);
@@ -139,6 +141,7 @@ export async function sendAndCapture(
 		let fullText = "";
 		const finishReason: LanguageModelV2FinishReason = "stop";
 		let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+		let serverError: string | undefined;
 		consumeQwenSse(
 			capturedBody,
 			(chunk) => {
@@ -150,6 +153,9 @@ export async function sendAndCapture(
 			},
 			(nextUsage) => {
 				usage = nextUsage;
+			},
+			(message) => {
+				serverError = message;
 			},
 		);
 
@@ -171,6 +177,7 @@ export async function sendAndCapture(
 			usage,
 			rateLimited,
 			rawBody: capturedBody,
+			...(serverError ? { serverError } : {}),
 		};
 	} finally {
 		cdp.off("Network.responseReceived", onResponseReceived);
