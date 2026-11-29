@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { claimBrowserPort } from "../tool-pipeline/browser-claims";
+import { raiseBrowserWindow } from "../tool-pipeline/browser-launch";
 import {
 	browserNotFoundMessage,
 	findChromePath,
@@ -133,6 +134,8 @@ export async function connectBrowser(
 		stdio: "ignore",
 	});
 	child.unref();
+	// Launched from the hidden hub, so it would open behind other windows.
+	raiseBrowserWindow(child.pid, args);
 	// We own this browser, so the CLI can close it on exit instead of leaving
 	// it holding the debug port. See tool-pipeline/browser-processes.ts.
 	if (child.pid) {

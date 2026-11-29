@@ -34,6 +34,7 @@ import { GEMINI_WEB_URL, resolveGeminiWebV2Config } from "./gemini-web/config";
 import { Grok_WEB_URL, resolveGrokWebV2Config } from "./grok-web/config";
 import { Kimi_WEB_URL, resolveKimiWebV2Config } from "./kimi-web/config";
 import { QWEN_WEB_URL, resolveQwenWebV2Config } from "./qwen-web/config";
+import { raiseBrowserWindow } from "./tool-pipeline/browser-launch";
 import {
 	browserNotFoundMessage,
 	findChromePath,
@@ -180,18 +181,21 @@ export async function openWebProviderLogin(
 	prepareBrowserProfile(profileDir);
 	// Not registered with browser-processes: the user closes this window when
 	// done, and it must outlive the CLI process that opened it.
-	spawn(
-		executablePath,
-		[
-			`--remote-debugging-port=${config.debugPort}`,
-			`--user-data-dir=${profileDir}`,
-			"--no-first-run",
-			"--no-default-browser-check",
-			NO_BROWSER_SIGNIN_ARG,
-			"--remote-allow-origins=*",
-			target.url,
-		],
-		{ detached: true, stdio: "ignore" },
-	).unref();
+	const args = [
+		`--remote-debugging-port=${config.debugPort}`,
+		`--user-data-dir=${profileDir}`,
+		"--no-first-run",
+		"--no-default-browser-check",
+		NO_BROWSER_SIGNIN_ARG,
+		"--remote-allow-origins=*",
+		target.url,
+	];
+	const child = spawn(executablePath, args, {
+		detached: true,
+		stdio: "ignore",
+	});
+	child.unref();
+	// The login window is the one the user has to type into: bring it forward.
+	raiseBrowserWindow(child.pid, args);
 	return { ...result, outcome: "launched" };
 }

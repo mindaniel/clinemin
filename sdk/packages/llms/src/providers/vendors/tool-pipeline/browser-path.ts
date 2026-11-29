@@ -19,6 +19,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { clearSavedTabs } from "./browser-launch";
 import {
 	browserProfileDisplayName,
 	getActiveBrowserProfile,
@@ -115,13 +116,16 @@ export const NO_BROWSER_SIGNIN_ARG =
 
 /**
  * Get a profile directory ready for launch: signed out of Edge's browser
- * account (see `clearBrowserSignin`) and named after the active clinemin
+ * account (see `clearBrowserSignin`), with no saved tabs to reopen, and named after the active clinemin
  * profile, so the window title says which login it holds. Signed out, every
  * Edge profile is "Profile 1", and two providers' windows on different
  * profiles look the same.
  */
 export function prepareBrowserProfile(userDataDir: string): void {
 	clearBrowserSignin(userDataDir);
+	// Without this the browser reopens the last run's tabs, and a provider
+	// could attach to an old chat. See browser-launch.ts.
+	clearSavedTabs(userDataDir);
 	try {
 		const active = getActiveBrowserProfile();
 		const entry = listBrowserProfiles().find((p) => p.name === active);

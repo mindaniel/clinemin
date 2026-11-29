@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { claimBrowserPort } from "../tool-pipeline/browser-claims";
+import { raiseBrowserWindow } from "../tool-pipeline/browser-launch";
 import {
 	browserNotFoundMessage,
 	findChromePath,
@@ -96,6 +97,8 @@ export async function connectBrowser(
 		stdio: "ignore",
 	});
 	child.unref();
+	// Launched from the hidden hub, so it would open behind other windows.
+	raiseBrowserWindow(child.pid, args);
 	if (child.pid) {
 		registerLaunchedBrowser({
 			providerId: "chatgpt-web",
