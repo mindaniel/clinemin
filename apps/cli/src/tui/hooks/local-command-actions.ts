@@ -77,6 +77,8 @@ export interface LocalSlashCommandActionInput {
 	setTemporaryChat: (arg: string) => boolean;
 	/** `/update`: restart into the staged update, back on this session. */
 	restartForUpdate: () => Promise<boolean>;
+	/** `/restart`: stop the hub and start a fresh one; the TUI reconnects. */
+	restartHub: () => Promise<boolean>;
 	/** `/login`: open the web provider's Chrome, visible, to sign in. */
 	openLogin: () => Promise<boolean>;
 	/**
@@ -214,6 +216,9 @@ export function runLocalSlashCommandAction(
 	}
 	if (normalized === "update") {
 		return input.restartForUpdate();
+	}
+	if (normalized === "restart") {
+		return input.restartHub();
 	}
 	if (normalized === "login") {
 		return input.openLogin();

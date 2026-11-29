@@ -1522,6 +1522,46 @@ export function useLocalCommandActions(input: {
 	}, [getSessionId, onExit, session]);
 
 	/**
+	 * `/restart`: stop the hub and start a fresh one, so source changes to the
+	 * providers (which run in the hub) take effect without leaving this chat.
+	 * The hub client reconnects by itself, and in-memory TUI state such as a
+	 * paused /runbatch survives.
+	 */
+	const restartHub = useCallback(async (): Promise<boolean> => {
+		if (session.isRunning) {
+			session.appendEntry({
+				kind: "error",
+				text: "/restart: a turn is running. Press Esc first, then /restart.",
+			});
+			return true;
+		}
+		session.appendEntry({ kind: "status", text: "/restart: restarting the hub..." });
+		try {
+			const { stopHubServer } = await import("../../commands/hub");
+			const { ensureCliHubServer } = await import("../../utils/hub-runtime");
+			const stopped = await stopHubServer(process.cwd());
+			if (stopped === "still_running") {
+				session.appendEntry({
+					kind: "error",
+					text: "/restart: the old hub would not stop. Close other cline windows and try again.",
+				});
+				return true;
+			}
+			await ensureCliHubServer(process.cwd());
+			session.appendEntry({
+				kind: "status",
+				text: "/restart: hub restarted. Type go to carry on a paused /runbatch.",
+			});
+		} catch (error) {
+			session.appendEntry({
+				kind: "error",
+				text: `/restart: failed: ${error instanceof Error ? error.message : String(error)}`,
+			});
+		}
+		return true;
+	}, [session]);
+
+	/**
 	 * `/login`: open the web provider's Chrome, visible, on its site, so the
 	 * account can be signed in before the first message (and while the browser
 	 * is set to hidden, where a turn's login page cannot be seen at all).
@@ -1693,6 +1733,7 @@ export function useLocalCommandActions(input: {
 				setKeepAwake,
 				setTemporaryChat,
 				restartForUpdate,
+				restartHub,
 				openLogin,
 				openWatch,
 				stopWorker,
@@ -1724,6 +1765,7 @@ export function useLocalCommandActions(input: {
 			setKeepAwake,
 			setTemporaryChat,
 			restartForUpdate,
+			restartHub,
 			openLogin,
 			openWatch,
 			stopWorker,

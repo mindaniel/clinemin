@@ -37,6 +37,7 @@ export type LocalSlashCommandName =
 	| "awake"
 	| "temporary"
 	| "update"
+	| "restart"
 	| "login"
 	| "watch"
 	| "stopworker"
@@ -187,6 +188,11 @@ const TUI_LOCAL_COMMANDS: Array<{
 			"Close other cline windows, restart into the downloaded update and reopen this chat",
 	},
 	{
+		name: "restart",
+		description:
+			"Restart the hub so it runs the current source; this chat (and /runbatch state) stays, type go after",
+	},
+	{
 		name: "login",
 		description:
 			"Open the web provider's Chrome on its site to sign in (this profile)",
@@ -260,6 +266,7 @@ const SYSTEM_COMMAND_ORDER = [
 	"awake",
 	"temporary",
 	"update",
+	"restart",
 	GUIDE_AI_COMMAND,
 	"help",
 	"quit",

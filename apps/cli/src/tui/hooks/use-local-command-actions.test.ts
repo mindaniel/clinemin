@@ -35,6 +35,7 @@ function makeActions(
 		setKeepAwake: vi.fn(async () => true),
 		setTemporaryChat: vi.fn(() => true),
 		restartForUpdate: vi.fn(async () => true),
+		restartHub: vi.fn(async () => true),
 		openLogin: vi.fn(async () => true),
 		openWatch: vi.fn(async () => true),
 		stopWorker: vi.fn(async () => true),
@@ -88,6 +89,17 @@ describe("runLocalSlashCommandAction", () => {
 		await runLocalSlashCommandAction({ ...actions, name: "update" });
 
 		expect(restartForUpdate).toHaveBeenCalledOnce();
+	});
+
+	it("routes /restart to the hub restart, not the update", async () => {
+		const restartHub = vi.fn(async () => true);
+		const restartForUpdate = vi.fn(async () => true);
+		const actions = makeActions({ restartHub, restartForUpdate });
+
+		await runLocalSlashCommandAction({ ...actions, name: "restart" });
+
+		expect(restartHub).toHaveBeenCalledOnce();
+		expect(restartForUpdate).not.toHaveBeenCalled();
 	});
 
 	it("opens the manager dialog for a bare /manager", async () => {
