@@ -37,6 +37,8 @@ export function BatchPanel(props: {
 	rotation?: string[];
 	usage?: Record<string, ProfileUsage>;
 	rotateAt?: number;
+	/** `go` after an Esc stop opens a new chat. */
+	newChatAfterEsc?: boolean;
 	currentProfile?: string;
 	/** Epoch ms the run is waiting for (every profile spent). */
 	waitUntil?: number | null;
@@ -50,7 +52,7 @@ export function BatchPanel(props: {
 			: freshEvery === 1
 				? "new chat per batch"
 				: `new chat every ${freshEvery} batches`;
-	const chatsLabel = freshAuto ? "one chat (auto)" : chats;
+	const chatsLabel = `${freshAuto ? "one chat (auto)" : chats}${props.newChatAfterEsc ? ", new chat after Esc" : ""}`;
 	const preview = (prompt?.text ?? "")
 		.split(/\r?\n/)
 		.map((l) => l.trim())

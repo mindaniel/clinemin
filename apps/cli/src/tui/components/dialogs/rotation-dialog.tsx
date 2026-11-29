@@ -23,6 +23,8 @@ export interface RotationProfile {
 export interface RotationResult {
 	rotation: string[];
 	rotateAt: number;
+	/** `go` after an Esc stop opens a new chat. */
+	newChatAfterEsc: boolean;
 }
 
 export function RotationDialogContent(
@@ -32,6 +34,7 @@ export function RotationDialogContent(
 		rotateAt: number;
 		current?: string;
 		usage: Record<string, ProfileUsage>;
+		newChatAfterEsc: boolean;
 	},
 ) {
 	const { resolve, dismiss, dialogId, profiles, current, usage } = props;
@@ -40,8 +43,10 @@ export function RotationDialogContent(
 		props.rotation.filter((n) => profiles.some((p) => p.name === n)),
 	);
 	const [rotateAt, setRotateAt] = useState(props.rotateAt);
-	// The last row is the Save button.
-	const rows = profiles.length + 1;
+	const [escNew, setEscNew] = useState(props.newChatAfterEsc);
+	// After the profiles: the Esc tick box, then the Save button.
+	const escRow = profiles.length;
+	const rows = profiles.length + 2;
 
 	const toggle = (name: string) =>
 		setTicked((t) =>
@@ -73,6 +78,13 @@ export function RotationDialogContent(
 			return;
 		}
 		const onProfile = cursor < profiles.length;
+		if (
+			key.name === "n" ||
+			(cursor === escRow && (key.name === "space" || key.name === "return"))
+		) {
+			setEscNew((v) => !v);
+			return;
+		}
 		if (key.name === "space" && onProfile) {
 			toggle((profiles[cursor] as RotationProfile).name);
 			return;
@@ -83,7 +95,7 @@ export function RotationDialogContent(
 				toggle((profiles[cursor] as RotationProfile).name);
 				return;
 			}
-			resolve({ rotation: ticked, rotateAt });
+			resolve({ rotation: ticked, rotateAt, newChatAfterEsc: escNew });
 		}
 	}, dialogId);
 
@@ -130,9 +142,16 @@ export function RotationDialogContent(
 			</text>
 			<text
 				marginTop={1}
-				fg={cursor === profiles.length ? palette.selection : undefined}
+				fg={cursor === escRow ? palette.selection : undefined}
 			>
-				{cursor === profiles.length ? "› " : "  "}
+				{cursor === escRow ? "› " : "  "}
+				{escNew ? "[x]" : "[ ]"} New chat when go follows an Esc stop
+			</text>
+			<text
+				marginTop={1}
+				fg={cursor === escRow + 1 ? palette.selection : undefined}
+			>
+				{cursor === escRow + 1 ? "› " : "  "}
 				<strong>
 					[ Save:{" "}
 					{ticked.length
@@ -143,8 +162,8 @@ export function RotationDialogContent(
 			</text>
 			<text fg="gray" marginTop={1}>
 				<em>
-					↑/↓ move · Space tick (the number is the order) · a all/none · Enter
-					save · Esc cancel
+					↑/↓ move · Space tick (the number is the order) · a all/none · n Esc
+					box · Enter save · Esc cancel
 				</em>
 			</text>
 		</box>

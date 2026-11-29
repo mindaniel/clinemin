@@ -521,7 +521,12 @@ export function useBatchRunner(input: {
 		rotateAt: number;
 		current: string;
 		usage: Record<string, ProfileUsage>;
-	}) => Promise<{ rotation: string[]; rotateAt: number } | null>;
+		newChatAfterEsc: boolean;
+	}) => Promise<{
+		rotation: string[];
+		rotateAt: number;
+		newChatAfterEsc: boolean;
+	} | null>;
 }) {
 	const session = useSession();
 	const [enabled, setEnabled] = useState(false);
@@ -558,6 +563,12 @@ export function useBatchRunner(input: {
 	// The batch a "chat ended" error already moved to a new chat, so a second
 	// one in the new chat is read the usual way.
 	const endedRetryRef = useRef<string | null>(null);
+	// `go` after an Esc stop opens a new chat (Esc usually means the chat went
+	// wrong). A tick box in the profiles dialog, or `esc new|same`.
+	const [newChatAfterEsc, setNewChatAfterEsc] = useState(true);
+	const newChatAfterEscRef = useRef(newChatAfterEsc);
+	newChatAfterEscRef.current = newChatAfterEsc;
+	const escStoppedRef = useRef(false);
 	// The last reply saved, to catch the page handing it back again.
 	const lastReplyRef = useRef<string | null>(null);
 	// Profile rotation: the order, the usage seen on each, the threshold.
@@ -655,6 +666,11 @@ export function useBatchRunner(input: {
 		runningRef.current = true;
 		stopRef.current = false;
 		setRunning(true);
+		if (escStoppedRef.current && newChatAfterEscRef.current) {
+			promptSentRef.current = null;
+			note("/runbatch: carrying on after Esc in a new chat with the prompt.");
+		}
+		escStoppedRef.current = false;
 		let done = 0;
 		const rotating = () => rotationRef.current.length > 0;
 		setCurrentProfile(activeProfile());
@@ -851,6 +867,7 @@ export function useBatchRunner(input: {
 						batchMessage(p.text, input.verbatim, Date.now().toString(36)),
 					);
 					if (abortRef.current) {
+						escStoppedRef.current = true;
 						note(
 							"/runbatch: stopped (Esc) before the batch. Type go to carry on.",
 						);
@@ -907,6 +924,7 @@ export function useBatchRunner(input: {
 				// empty reply after a stop is the stop, not a spent account.
 				if (abortRef.current || (stopRef.current && !reply)) {
 					update(item.path, { status: "pending" });
+					escStoppedRef.current = true;
 					note(
 						"/runbatch: stopped (Esc). Type go to carry on from this batch.",
 					);
@@ -1024,8 +1042,18 @@ export function useBatchRunner(input: {
 			rotateAt: rotateAtRef.current,
 			current: activeProfile(),
 			usage: usageRef.current,
+			newChatAfterEsc: newChatAfterEscRef.current,
 		});
 		if (!result) return;
+		if (result.newChatAfterEsc !== newChatAfterEscRef.current) {
+			setNewChatAfterEsc(result.newChatAfterEsc);
+			newChatAfterEscRef.current = result.newChatAfterEsc;
+			note(
+				result.newChatAfterEsc
+					? "/runbatch: go after Esc opens a new chat with the prompt."
+					: "/runbatch: go after Esc carries on in the same chat.",
+			);
+		}
 		setRotateAt(result.rotateAt);
 		rotateAtRef.current = result.rotateAt;
 		setRotation(result.rotation);
@@ -1099,6 +1127,21 @@ export function useBatchRunner(input: {
 				);
 				return;
 			}
+			const em = /^esc(?:\s+(new|same|on|off))?$/.exec(a);
+			if (em) {
+				const on =
+					em[1] === undefined
+						? !newChatAfterEscRef.current
+						: em[1] === "new" || em[1] === "on";
+				setNewChatAfterEsc(on);
+				newChatAfterEscRef.current = on;
+				note(
+					on
+						? "/runbatch: go after Esc opens a new chat with the prompt."
+						: "/runbatch: go after Esc carries on in the same chat.",
+				);
+				return;
+			}
 			const pm = /^profiles?(?:\s+(.*))?$/.exec(a);
 			if (pm) {
 				const known = listBrowserProfiles().map((x) => x.name);
@@ -1165,7 +1208,7 @@ export function useBatchRunner(input: {
 				return;
 			}
 			note(
-				"/runbatch on|off|go|stop|clear|new|fresh [N|auto]|profiles a,b,c|profiles off|limit N|prompt|retry",
+				"/runbatch on|off|go|stop|clear|new|fresh [N|auto]|esc [new|same]|profiles a,b,c|profiles off|limit N|prompt|retry",
 			);
 		},
 		[enabled, input, note, openPicker, reset, start],
@@ -1182,7 +1225,7 @@ export function useBatchRunner(input: {
 				return true;
 			}
 			if (
-				/^(clear|reset|off|stop|new|fresh(\s+(\d+|auto))?|profiles?(\s+.*)?|limit\s+\d{1,3}%?)$/i.test(
+				/^(clear|reset|off|stop|new|fresh(\s+(\d+|auto))?|esc(\s+(new|same|on|off))?|profiles?(\s+.*)?|limit\s+\d{1,3}%?)$/i.test(
 					t,
 				)
 			) {
@@ -1251,6 +1294,7 @@ export function useBatchRunner(input: {
 		rotation,
 		usage,
 		rotateAt,
+		newChatAfterEsc,
 		currentProfile,
 		waitUntil,
 		handleCommand,

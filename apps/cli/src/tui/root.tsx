@@ -1008,6 +1008,7 @@ function App(props: TuiProps) {
 				rotation={batchRunner.rotation}
 				usage={batchRunner.usage}
 				rotateAt={batchRunner.rotateAt}
+				newChatAfterEsc={batchRunner.newChatAfterEsc}
 				currentProfile={batchRunner.currentProfile}
 				waitUntil={batchRunner.waitUntil}
 			/>
