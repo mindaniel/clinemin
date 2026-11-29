@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	clearSavedTabs,
+	isReturnToBrowser,
+	RETURN_IDLE_MS,
 	raiseBrowserWindow,
 	raiseWindowScript,
 } from "./browser-launch";
@@ -55,11 +57,34 @@ describe("clearSavedTabs", () => {
 
 describe("raiseBrowserWindow", () => {
 	it("targets the launched pid", () => {
-		expect(raiseWindowScript(4242)).toContain("Get-Process -Id 4242");
+		expect(raiseWindowScript({ pid: 4242 })).toContain("Get-Process -Id 4242");
+		expect(raiseWindowScript({ port: 9233 })).toContain("-LocalPort 9233");
 	});
 
 	it("does nothing for a headless launch or a missing pid", () => {
 		expect(() => raiseBrowserWindow(undefined, [])).not.toThrow();
 		expect(() => raiseBrowserWindow(999_999, ["--headless=new"])).not.toThrow();
+	});
+});
+
+describe("isReturnToBrowser", () => {
+	it("raises only a browser the provider left for another and came back to", () => {
+		const t = 1_000_000;
+		const id = `test-${Math.random()}`;
+		expect(isReturnToBrowser(id, 1, t)).toBe(false); // first use
+		expect(isReturnToBrowser(id, 1, t + 1)).toBe(false); // same browser
+		// Rotated to a browser not used yet: raised (the launch raises it too).
+		expect(isReturnToBrowser(id, 2, t + 2)).toBe(true);
+		// Back on port 1 after a long run on port 2.
+		expect(isReturnToBrowser(id, 1, t + RETURN_IDLE_MS + 10)).toBe(true);
+	});
+
+	it("does not flip between two profiles in use at once", () => {
+		const t = 2_000_000;
+		const id = `test-${Math.random()}`;
+		isReturnToBrowser(id, 1, t);
+		isReturnToBrowser(id, 2, t + 1_000);
+		expect(isReturnToBrowser(id, 1, t + 2_000)).toBe(false);
+		expect(isReturnToBrowser(id, 2, t + 3_000)).toBe(false);
 	});
 });

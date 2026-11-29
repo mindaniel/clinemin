@@ -15,11 +15,17 @@
  * other windows can be throttled and fail to load. `raiseBrowserWindow`
  * brings it forward. Windows only; elsewhere the new window comes up in front
  * as it is.
+ *
+ * Coming back to a browser. A profile switch (a /runbatch rotation on a usage
+ * limit) leaves the old profile's browser open, under the new one's. When the
+ * run rotates back, the provider reconnects to the old browser rather than
+ * launching it, so `noteBrowserInUse` raises it then.
  */
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { processGlobal } from "./process-global";
 
 /** Saved-session folders, Chrome's and Edge's encrypted copy. */
 const SESSION_DIRS = ["Sessions", "Sessions_Encrypted"];
@@ -60,7 +66,14 @@ export function clearSavedTabs(userDataDir: string): void {
  * this process the last one to receive input, which is what Windows asks of a
  * process before it lets it call SetForegroundWindow.
  */
-export function raiseWindowScript(pid: number): string {
+export function raiseWindowScript(
+	target: { pid: number } | { port: number },
+): string {
+	const find =
+		"pid" in target
+			? `$p = Get-Process -Id ${Math.trunc(target.pid)} -ErrorAction Stop`
+			: `$owner = (Get-NetTCPConnection -LocalPort ${Math.trunc(target.port)} -State Listen -ErrorAction Stop | Select-Object -First 1).OwningProcess
+$p = Get-Process -Id $owner -ErrorAction Stop`;
 	return `
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
@@ -76,7 +89,7 @@ public static class ClineRaise {
  }
 }
 "@
-$p = Get-Process -Id ${Math.trunc(pid)} -ErrorAction Stop
+${find}
 for ($i = 0; $i -lt 60 -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $p.Refresh() }
 if ($p.MainWindowHandle -ne 0) { [void][ClineRaise]::Raise($p.MainWindowHandle) }
 `;
@@ -91,12 +104,58 @@ export function raiseBrowserWindow(
 	pid: number | undefined,
 	args: readonly string[],
 ): void {
-	if (process.platform !== "win32" || !pid) return;
+	if (!pid) return;
 	if (args.some((arg) => arg.startsWith("--headless"))) return;
+	runRaiseScript(raiseWindowScript({ pid }));
+}
+
+/**
+ * A browser left alone this long and then picked up again, after the provider
+ * was on another profile's browser, is one a rotation came back to. Two
+ * terminals using two profiles at once keep both ports busy, so they never
+ * pass this and do not pull each other's windows forward on every turn.
+ */
+export const RETURN_IDLE_MS = 2 * 60_000;
+
+const browserUse = () =>
+	processGlobal("browserUse", () => ({
+		lastPort: new Map<string, number>(),
+		usedAt: new Map<number, number>(),
+	}));
+
+/**
+ * Record that `providerId` is about to use the browser on `port`, and say
+ * whether that is a return to a browser it left for another profile's.
+ */
+export function isReturnToBrowser(
+	providerId: string,
+	port: number,
+	now: number = Date.now(),
+): boolean {
+	const use = browserUse();
+	const previousPort = use.lastPort.get(providerId);
+	const previousUse = use.usedAt.get(port);
+	use.lastPort.set(providerId, port);
+	use.usedAt.set(port, now);
+	if (previousPort === undefined || previousPort === port) return false;
+	return previousUse === undefined || now - previousUse >= RETURN_IDLE_MS;
+}
+
+/**
+ * Call at the start of each turn's browser connect. Raises the browser when
+ * the provider has come back to it from another profile's (see
+ * `isReturnToBrowser`). A headless browser has no window, so nothing shows.
+ */
+export function noteBrowserInUse(providerId: string, port: number): void {
+	if (isReturnToBrowser(providerId, port)) {
+		runRaiseScript(raiseWindowScript({ port }));
+	}
+}
+
+function runRaiseScript(script: string): void {
+	if (process.platform !== "win32") return;
 	try {
-		const encoded = Buffer.from(raiseWindowScript(pid), "utf16le").toString(
-			"base64",
-		);
+		const encoded = Buffer.from(script, "utf16le").toString("base64");
 		spawn(
 			"powershell.exe",
 			[

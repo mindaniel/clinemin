@@ -3,7 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { BasicLogger } from "@cline/shared";
 import { claimBrowserPort } from "../tool-pipeline/browser-claims";
-import { raiseBrowserWindow } from "../tool-pipeline/browser-launch";
+import {
+	noteBrowserInUse,
+	raiseBrowserWindow,
+} from "../tool-pipeline/browser-launch";
 import {
 	browserNotFoundMessage,
 	findChromePath,
@@ -221,6 +224,8 @@ export async function connectBrowser(
 	// keep their own socket. A single cached slot made them close each
 	// other's on every turn. See tool-pipeline/cdp-pool.ts.
 	// Tab in the TUI switched hidden/visible: restart Chrome in the new mode.
+	// Back on a browser a profile rotation left behind: bring it forward.
+	noteBrowserInUse("deepseek-web-v2", config.debugPort);
 	if (await closeBrowserIfModeChanged(config.debugPort)) {
 		dropPooledCdp("deepseek-web-v2", config.debugPort);
 	}
