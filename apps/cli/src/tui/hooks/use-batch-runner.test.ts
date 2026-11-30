@@ -89,6 +89,11 @@ describe("isLimitNotice", () => {
 				"You've reached your daily limit. Get more usage now or check back at 12:00 AM.",
 			),
 		).toBe(true);
+		expect(
+			isLimitNotice(
+				"You've reached today's chat limit. Upgrade your membership to unlock more chats.",
+			),
+		).toBe(true);
 		expect(isLimitNotice('{"report_id": "1", "forecasts": []}')).toBe(false);
 	});
 });
@@ -248,6 +253,10 @@ describe("weekly limit", () => {
 		expect(readLimitNotice("usage limit, resets in 3 hours", now).resetAt).toBe(
 			now + 3 * 3_600_000,
 		);
+		// A day's limit with no time: spent until midnight.
+		expect(
+			readLimitNotice("You've reached today's chat limit.", now).resetAt,
+		).toBe(local(29, 0));
 		expect(readLimitNotice("usage limit reached", now)).toEqual({
 			weekly: false,
 		});

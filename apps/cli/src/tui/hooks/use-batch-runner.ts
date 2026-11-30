@@ -163,7 +163,16 @@ export function readLimitNotice(
 		/(?:resets?|reset at|until|back at|back on|available|try again)[^0-9]{0,24}?(?:\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?,?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(
 			t,
 		);
-	if (!m) return { weekly };
+	if (!m) {
+		// "today's chat limit" (Qwen) names no time: the day is spent, so wait
+		// for local midnight.
+		if (!weekly && /today['’]?s|daily/.test(t)) {
+			const d = new Date(now);
+			d.setHours(24, 0, 0, 0);
+			return { weekly, resetAt: d.getTime() };
+		}
+		return { weekly };
+	}
 	let hour = Number(m[2]);
 	const min = Number(m[3] ?? 0);
 	const ampm = m[4];
@@ -403,7 +412,8 @@ export function batchMessage(
 
 /**
  * A reply that is the site's usage-limit notice ("You've reached your daily
- * limit. ... check back at 12:00 AM") rather than an answer. Short replies
+ * limit. ... check back at 12:00 AM", Qwen's "You've reached today's chat
+ * limit") rather than an answer. Short replies
  * only, so a batch whose answer mentions limits is not mistaken for one.
  */
 export function isLimitNotice(reply: string): boolean {
@@ -411,7 +421,7 @@ export function isLimitNotice(reply: string): boolean {
 	return (
 		t.length > 0 &&
 		t.length < 600 &&
-		/(reached|hit) (your|the) [\w .-]{0,40}limit|usage limit|daily limit|out of (free )?messages/i.test(
+		/(reached|hit) (your|the|today['’]?s) [\w .-]{0,40}limit|usage limit|daily limit|chat limit|out of (free )?messages/i.test(
 			t,
 		)
 	);
