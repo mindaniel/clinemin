@@ -53,7 +53,7 @@ import {
 } from "../utils/output";
 import { createWorkspaceChatCommandHost } from "../utils/plugin-chat-commands";
 import { readRepoStatus } from "../utils/repo-status";
-import type { Config } from "../utils/types";
+import type { Config, RunbatchStart } from "../utils/types";
 import {
 	clearAbortInProgress,
 	isAbortInProgress,
@@ -245,6 +245,7 @@ export async function runInteractive(
 		clineProviderSettings?: ProviderSettings;
 		startupTarget?: TuiStartupTarget;
 		initialPrompt?: string;
+		runbatch?: RunbatchStart;
 	},
 ): Promise<void> {
 	assertInteractivePreflight(config);
@@ -575,6 +576,7 @@ export async function runInteractive(
 		config,
 		startupTarget: options?.startupTarget,
 		initialPrompt: options?.initialPrompt,
+		runbatch: options?.runbatch,
 		loadDeferredInitialMessages,
 		initialRepoStatus,
 		workflowSlashCommands,

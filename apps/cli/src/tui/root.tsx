@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getCurrentContextSize, summarizeUsageFromMessages } from "@cline/core";
 import type { Message } from "@cline/shared";
 import {
@@ -819,6 +820,50 @@ function App(props: TuiProps) {
 	const batchRunnerRef = useRef<BatchRunner | null>(batchRunner);
 	batchRunnerRef.current = batchRunner;
 	batchCommandRef.current = batchRunner.handleCommand;
+
+	// `cline --runbatch <folder> --batch-prompt <file> ...`: turn batch mode on,
+	// apply the settings, load the prompt and the batches, then type go. Each
+	// step waits for the state the one before it set.
+	const runbatchStageRef = useRef(props.runbatch ? 0 : -1);
+	useEffect(() => {
+		const start = props.runbatch;
+		if (!start || runbatchStageRef.current < 0) return;
+		if (appView === "onboarding") return;
+		const quote = (p: string) => `"${path.resolve(p)}"`;
+		if (runbatchStageRef.current === 0) {
+			runbatchStageRef.current = 1;
+			if (!batchRunner.enabled) batchRunner.handleCommand("on");
+			return;
+		}
+		if (runbatchStageRef.current === 1 && batchRunner.enabled) {
+			runbatchStageRef.current = 2;
+			if (start.profiles?.length) {
+				batchRunner.handleCommand(`profiles ${start.profiles.join(",")}`);
+			}
+			if (start.rotateAt) batchRunner.handleCommand(`limit ${start.rotateAt}`);
+			if (start.fresh) batchRunner.handleCommand(`fresh ${start.fresh}`);
+			if (start.esc) batchRunner.handleCommand(`esc ${start.esc}`);
+			batchRunner.handleInput(quote(start.promptFile));
+			for (const dir of start.dirs) batchRunner.handleInput(quote(dir));
+			return;
+		}
+		if (
+			runbatchStageRef.current === 2 &&
+			batchRunner.prompt &&
+			batchRunner.batches.some((b) => b.status === "pending")
+		) {
+			runbatchStageRef.current = -1;
+			batchRunner.handleInput("go");
+		}
+	}, [
+		appView,
+		props.runbatch,
+		batchRunner.enabled,
+		batchRunner.prompt,
+		batchRunner.batches,
+		batchRunner.handleCommand,
+		batchRunner.handleInput,
+	]);
 
 	const promptInput = usePromptInputController({
 		batchRunnerRef,

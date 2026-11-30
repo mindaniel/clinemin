@@ -4,7 +4,50 @@ import {
 	CLI_COMPACTION_MODE_OPTION_DESCRIPTION,
 	parseCliCompactionMode,
 } from "../utils/compaction-mode";
-import type { ParsedArgs } from "../utils/types";
+import type { ParsedArgs, RunbatchStart } from "../utils/types";
+
+/** The --runbatch options, or what is wrong with them. */
+export function parseRunbatchOptions(
+	opts: Record<string, unknown>,
+): RunbatchStart | string {
+	const dirs = (opts.runbatch as string[] | undefined) ?? [];
+	const promptFile =
+		typeof opts.batchPrompt === "string" ? opts.batchPrompt.trim() : "";
+	if (!promptFile) return "--runbatch needs --batch-prompt <file>";
+	const out: RunbatchStart = {
+		dirs: dirs.map((d) => d.trim()).filter(Boolean),
+		promptFile,
+	};
+	if (typeof opts.profiles === "string") {
+		const list = opts.profiles
+			.split(/[\s,]+/)
+			.map((x) => x.trim())
+			.filter(Boolean);
+		if (list.length) out.profiles = list;
+	}
+	if (opts.rotateAt !== undefined) {
+		const n = Number(String(opts.rotateAt).replace(/%$/, ""));
+		if (!Number.isInteger(n) || n < 1 || n > 100) {
+			return `invalid --rotate-at "${opts.rotateAt}" (expected 1-100)`;
+		}
+		out.rotateAt = n;
+	}
+	if (opts.fresh !== undefined) {
+		const f = String(opts.fresh).trim().toLowerCase();
+		if (f !== "auto" && !/^\d+$/.test(f)) {
+			return `invalid --fresh "${opts.fresh}" (expected a number or auto)`;
+		}
+		out.fresh = f;
+	}
+	if (opts.esc !== undefined) {
+		const e = String(opts.esc).trim().toLowerCase();
+		if (e !== "new" && e !== "same") {
+			return `invalid --esc "${opts.esc}" (expected new or same)`;
+		}
+		out.esc = e;
+	}
+	return out;
+}
 
 export { CommanderError };
 
@@ -78,6 +121,31 @@ export function addRootOptions(cmd: Command): Command {
 				"Auto-create a detached git worktree under ~/.cline/worktrees/ and run the task there",
 			)
 			.option("--update", "Check for updates and install if available")
+			.option(
+				"--runbatch <folder>",
+				"Open the TUI and run /runbatch on this folder's unreplied batches (repeat for more folders)",
+				(value: string, prev: string[] = []) => [...prev, value],
+			)
+			.option(
+				"--batch-prompt <file>",
+				"With --runbatch: the prompt file sent first in each new chat",
+			)
+			.option(
+				"--profiles <names>",
+				"With --runbatch: browser profiles to rotate through, comma separated",
+			)
+			.option(
+				"--rotate-at <percent>",
+				"With --runbatch: usage % at which the next profile takes over (default 90)",
+			)
+			.option(
+				"--fresh <n|auto>",
+				"With --runbatch: new chat every N batches, or auto",
+			)
+			.option(
+				"--esc <new|same>",
+				"With --runbatch: go after Esc opens a new chat (new) or carries on (same)",
+			)
 			.option("-v, --verbose", "Show verbose output")
 			// HIDDEN/LEGACY OPTIONS BELOW
 			.addOption(
@@ -237,6 +305,15 @@ export function commanderToParsedArgs(program: Command): ParsedArgs {
 	if (opts.key !== undefined) result.key = opts.key;
 	else if (opts.apiKey !== undefined) result.key = opts.apiKey;
 	if (opts.id !== undefined) result.id = opts.id;
+
+	if (opts.runbatch !== undefined) {
+		const parsed = parseRunbatchOptions(opts);
+		if (typeof parsed === "string") result.invalidRunbatch = parsed;
+		else {
+			result.runbatch = parsed;
+			result.interactive = true;
+		}
+	}
 
 	// Positional args → prompt
 	const positional = program.args;

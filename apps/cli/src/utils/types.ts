@@ -63,6 +63,25 @@ export interface SubagentSessionInput
 	rootSessionId?: string;
 }
 
+/**
+ * A /runbatch run set up from the command line (`cline --runbatch <folder>
+ * --batch-prompt <file> ...`): the TUI opens, applies these and types go.
+ */
+export interface RunbatchStart {
+	/** Folders whose unreplied .txt batches are queued. */
+	dirs: string[];
+	/** File whose text is sent first in every new chat. */
+	promptFile: string;
+	/** Browser profiles to rotate through (`/runbatch profiles`). */
+	profiles?: string[];
+	/** Usage % at which the next profile takes over (`/runbatch limit`). */
+	rotateAt?: number;
+	/** `/runbatch fresh`: a number of batches per chat, or "auto". */
+	fresh?: string;
+	/** `/runbatch esc`: what go does after an Esc stop. */
+	esc?: "new" | "same";
+}
+
 export interface ParsedArgs {
 	prompt?: string;
 	systemPrompt?: string;
@@ -94,6 +113,8 @@ export interface ParsedArgs {
 	id?: string;
 	retries?: number;
 	invalidRetries?: string;
+	runbatch?: RunbatchStart;
+	invalidRunbatch?: string;
 	cwd?: string;
 	teamName?: string;
 	managerMode?: boolean;

@@ -788,6 +788,11 @@ export async function runCli(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
+	if (args.invalidRunbatch) {
+		writeErr(args.invalidRunbatch);
+		process.exitCode = 1;
+		return;
+	}
 	if (args.invalidTimeoutSeconds) {
 		writeErr(
 			`invalid timeout "${args.invalidTimeoutSeconds}" (expected integer >= 1)`,
@@ -1201,6 +1206,7 @@ export async function runCli(): Promise<void> {
 				provider === "cline" ? selectedProviderSettings : undefined;
 			await runInteractive(config, userInstructionService, resumeSessionId, {
 				initialPrompt: args.prompt,
+				runbatch: args.runbatch,
 				clineApiBaseUrl: initialClineProviderSettings?.baseUrl,
 				clineProviderSettings: initialClineProviderSettings,
 				startupTarget,

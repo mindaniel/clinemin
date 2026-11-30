@@ -17,7 +17,7 @@ import type {
 } from "../runtime/session-events";
 import type { HistoryExportFormat } from "../session/history-export";
 import type { RepoStatus } from "../utils/repo-status";
-import type { CliCompactionMode, Config } from "../utils/types";
+import type { CliCompactionMode, Config, RunbatchStart } from "../utils/types";
 import type { ClineAccountSnapshot } from "./cline-account";
 import type {
 	InteractiveConfigData,
@@ -158,6 +158,8 @@ export interface TuiProps {
 	config: Config;
 	startupTarget?: TuiStartupTarget;
 	initialPrompt?: string;
+	/** Start /runbatch with these settings once the TUI is up. */
+	runbatch?: RunbatchStart;
 	initialMessages?: Message[];
 	loadDeferredInitialMessages?: () => Promise<ResumedSessionResult>;
 	initialRepoStatus?: RepoStatus;
