@@ -371,6 +371,9 @@ export function unrepliedBatches(dir: string): string[] {
 			else if (
 				/\.txt$/i.test(n) &&
 				!isReplyFile(n) &&
+				// A reply kept aside under another name (`x_reply.old.txt`) is
+				// not a batch either.
+				!/_reply(?![a-z])/i.test(n) &&
 				!replied.has(n.replace(/\.txt$/i, "").toLowerCase())
 			)
 				out.push(full);

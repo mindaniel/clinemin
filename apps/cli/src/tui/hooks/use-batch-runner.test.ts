@@ -116,6 +116,7 @@ describe("batch order and folders", () => {
 			writeFileSync(path.join(part, n), "x");
 		writeFileSync(path.join(part, "batch_0001_reply.txt"), "y");
 		writeFileSync(path.join(part, "batch_0010_reply_2.txt"), "y");
+		writeFileSync(path.join(part, "batch_0002_reply.limit-notice.txt"), "y");
 		expect(unrepliedBatches(dir).map((p) => path.basename(p))).toEqual([
 			"batch_0002.txt",
 		]);
