@@ -134,6 +134,12 @@ function createQwenWebModel(
 	// would otherwise keep driving the old profile's Chrome.
 	let runtimeConfig = resolveQwenWebV2Config();
 
+	// One turn at a time per browser, not per site: each profile has its own
+	// browser and port. A turn left running on one profile's browser (its
+	// window closed when the CLI that opened it quit) held a site-wide lock
+	// and the next profile's turns queued behind it until it timed out.
+	const lockKey = () => `qwen-web:${resolveQwenWebV2Config().debugPort}`;
+
 	const debugLog = (msg: string) => {
 		if (runtimeConfig.debug) logger?.debug(`[qwen-web] ${msg}`);
 	};
@@ -562,7 +568,7 @@ function createQwenWebModel(
 		async doGenerate(options: LanguageModelV2CallOptions) {
 			try {
 				const { text, toolCalls, usage } = await withBrowserLock(
-					"qwen-web",
+					lockKey(),
 					options.abortSignal,
 					() => runCompletion(options),
 				);
@@ -593,7 +599,7 @@ function createQwenWebModel(
 
 		async doStream(options: LanguageModelV2CallOptions) {
 			const { text, toolCalls, usage } = await withBrowserLock(
-				"qwen-web",
+				lockKey(),
 				options.abortSignal,
 				() => runCompletion(options),
 			);

@@ -337,6 +337,12 @@ function createClaudeWebModel(
 	contextWindow?: number,
 ): LanguageModelV2 {
 	let runtimeConfig = resolveClaudeWebV2Config();
+
+	// One turn at a time per browser, not per site: each profile has its own
+	// browser and port. A turn left running on one profile's browser (its
+	// window closed when the CLI that opened it quit) held a site-wide lock
+	// and the next profile's turns queued behind it until it timed out.
+	const lockKey = () => `claude-web:${resolveClaudeWebV2Config().debugPort}`;
 	runtimeConfig.contextWindow = contextWindow;
 
 	const debugLog = (msg: string) => {
@@ -597,7 +603,7 @@ function createClaudeWebModel(
 		async doGenerate(options: LanguageModelV2CallOptions) {
 			try {
 				const { text, toolCalls, usage, sessionStatus } = await withBrowserLock(
-					"claude-web",
+					lockKey(),
 					options.abortSignal,
 					() => runCompletionWithOptions(options),
 				);
@@ -646,7 +652,7 @@ function createClaudeWebModel(
 
 		async doStream(options: LanguageModelV2CallOptions) {
 			const { text, toolCalls, usage, sessionStatus } = await withBrowserLock(
-				"claude-web",
+				lockKey(),
 				options.abortSignal,
 				() => runCompletionWithOptions(options),
 			);
