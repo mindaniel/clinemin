@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { claimBrowserPort } from "../tool-pipeline/browser-claims";
+import { restartBrowserIfRequested } from "../tool-pipeline/browser-idle";
 import {
 	noteBrowserInUse,
 	raiseBrowserWindow,
@@ -91,6 +92,8 @@ export async function connectBrowser(
 	if (await closeBrowserIfModeChanged(config.debugPort)) {
 		dropPooledCdp("claude-web", config.debugPort);
 	}
+	// A page that froze on the last turn: start the browser afresh.
+	await restartBrowserIfRequested(config.debugPort);
 	const pooled = getPooledCdp<CdpClient>("claude-web", config.debugPort);
 	if (pooled) return pooled;
 

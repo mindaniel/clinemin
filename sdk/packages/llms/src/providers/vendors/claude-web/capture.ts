@@ -2,6 +2,7 @@ import type { LanguageModelV2FinishReason } from "@ai-sdk/provider";
 import type { BasicLogger } from "@cline/shared";
 import { isRateLimitText } from "../deepseek-web-v2";
 import { abortableSleep } from "../tool-pipeline/abort";
+import { requestBrowserRestart } from "../tool-pipeline/browser-idle";
 import type { CdpClient } from "./browser";
 import { requestClaudeThrottleRecoveryReload } from "./browser";
 import type { ClaudeWebV2RuntimeConfig } from "./config";
@@ -702,11 +703,14 @@ export async function sendAndCapture(
 	}
 	if (!capturedBody && rescueError) {
 		// Fail the turn now instead of guessing at the reply. `/paste` recovers it.
+		// A page that stopped answering stays frozen: restart its browser.
+		requestBrowserRestart(config.debugPort);
 		throw new Error(
 			`[claude-web] could not read Claude's finished reply (${rescueError}). Copy it from the browser and use /paste.`,
 		);
 	}
 	if (!capturedBody) {
+		requestBrowserRestart(config.debugPort);
 		throw new Error(
 			`[claude-web] timeout waiting for completion response (${timeoutMs}ms)`,
 		);

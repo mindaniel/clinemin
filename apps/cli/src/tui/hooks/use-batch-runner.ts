@@ -80,6 +80,18 @@ export function isChatEndedError(text: string): boolean {
 	return /\(chat ended\)|the request is ended/i.test(text);
 }
 
+/**
+ * A turn that failed in the browser (a frozen page, a capture timeout, the
+ * site's connection error) rather than on the account. The profile is not
+ * spent, and the provider restarts a frozen browser, so the batch is tried
+ * again in a new chat on the same profile.
+ */
+export function isPageFailureError(text: string): boolean {
+	return /could not read \w+'s finished reply|stopped responding to CDP|CDP timeout|timeout waiting for completion|issue connecting to|Qwen error/i.test(
+		text,
+	);
+}
+
 /** Usage share at which a rotating run moves to the next profile. */
 export const DEFAULT_ROTATE_PERCENT = 90;
 /** Wait this long past a reset time before using the profile again. */
@@ -576,6 +588,9 @@ export function useBatchRunner(input: {
 	// The batch a "chat ended" error already moved to a new chat, so a second
 	// one in the new chat is read the usual way.
 	const endedRetryRef = useRef<string | null>(null);
+	// Prompt turns in a row that got no reply. The prompt is sent again in a
+	// new chat once; a second failure counts the profile as refused.
+	const promptFailsRef = useRef(0);
 	// `go` after an Esc stop opens a new chat (Esc usually means the chat went
 	// wrong). A tick box in the profiles dialog, or `esc new|same`.
 	const [newChatAfterEsc, setNewChatAfterEsc] = useState(true);
@@ -901,6 +916,33 @@ export function useBatchRunner(input: {
 						);
 						break;
 					}
+					if (!ack.trim()) {
+						// No reply to the prompt (a frozen page, a capture error).
+						// The batches must not go on without it: the chat may not
+						// hold the prompt at all. New chat, prompt again.
+						const why =
+							errorsAfter(entriesRef.current, promptMarker)
+								.split("\n")[0]
+								?.slice(0, 160) || "no reply";
+						log(`prompt got no reply on profile ${activeProfile()}: ${why}`);
+						promptFailsRef.current++;
+						if (promptFailsRef.current < 2) {
+							note(
+								`/runbatch: the prompt got no reply (${why}); new chat, sending it again.`,
+							);
+							continue;
+						}
+						promptFailsRef.current = 0;
+						if (rotating()) {
+							markRefused("");
+							continue;
+						}
+						note(
+							`/runbatch: stopped, the prompt got no reply twice (${why}). Type go to try again.`,
+						);
+						break;
+					}
+					promptFailsRef.current = 0;
 					promptSentRef.current = p.text;
 				}
 				const runTurn = input.runTurnRef.current;
@@ -943,18 +985,26 @@ export function useBatchRunner(input: {
 					);
 					break;
 				}
+				const turnErrors = !reply
+					? errorsAfter(entriesRef.current, marker)
+					: "";
 				if (
 					!reply &&
 					endedRetryRef.current !== item.path &&
-					isChatEndedError(errorsAfter(entriesRef.current, marker))
+					(isChatEndedError(turnErrors) || isPageFailureError(turnErrors))
 				) {
-					// The site ended a chat that grew too long. The profile is not
-					// spent: same profile, new chat with the prompt, same batch.
+					// The site ended a chat that grew too long, or the page failed.
+					// The profile is not spent: same profile, new chat with the
+					// prompt, same batch.
 					endedRetryRef.current = item.path;
 					update(item.path, { status: "pending" });
 					promptSentRef.current = null;
+					const what = isChatEndedError(turnErrors)
+						? "the site ended the chat (too long)"
+						: `the page failed (${turnErrors.split("\n")[0]?.slice(0, 120)})`;
+					log(`batch ${name}: ${what}; retrying in a new chat`);
 					note(
-						`/runbatch: the site ended the chat (too long) on ${name}; new chat with the prompt on profile ${activeProfile()}, same batch.`,
+						`/runbatch: ${what} on ${name}; new chat with the prompt on profile ${activeProfile()}, same batch.`,
 					);
 					continue;
 				}

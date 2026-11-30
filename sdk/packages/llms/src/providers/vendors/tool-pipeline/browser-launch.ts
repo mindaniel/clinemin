@@ -25,6 +25,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { touchBrowser } from "./browser-idle";
 import { processGlobal } from "./process-global";
 
 /** Saved-session folders, Chrome's and Edge's encrypted copy. */
@@ -147,6 +148,7 @@ export function isReturnToBrowser(
  * `isReturnToBrowser`). A headless browser has no window, so nothing shows.
  */
 export function noteBrowserInUse(providerId: string, port: number): void {
+	touchBrowser(providerId, port);
 	if (isReturnToBrowser(providerId, port)) {
 		runRaiseScript(raiseWindowScript({ port }));
 	}

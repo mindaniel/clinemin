@@ -11,6 +11,7 @@ import {
 	errorsAfter,
 	isChatEndedError,
 	isLimitNotice,
+	isPageFailureError,
 	parsePathList,
 	pickProfile,
 	RESET_MARGIN_MS,
@@ -329,5 +330,18 @@ describe("a web chat that grew too long", () => {
 		expect(isChatEndedError(errors)).toBe(true);
 		expect(isLimitNotice(errors)).toBe(false);
 		expect(isChatEndedError("Model returned empty response")).toBe(false);
+	});
+
+	it("reads a frozen page or capture failure as a page failure, not a spent account", () => {
+		for (const text of [
+			"[claude-web] could not read Claude's finished reply (the page stopped responding to CDP for 60s). Copy it from the browser and use /paste.",
+			"[claude-web] could not read Claude's finished reply (no completion response seen; conversation API fallback failed: Error: CDP timeout: Runtime.evaluate).",
+			"[claude-web] timeout waiting for completion response (1200000ms)",
+			"Qwen error: Oops! There was an issue connecting to Qwen3.7-Plus. Unknown error",
+		]) {
+			expect(isPageFailureError(text)).toBe(true);
+		}
+		expect(isPageFailureError("Model returned empty response")).toBe(false);
+		expect(isPageFailureError("You've reached your usage limit")).toBe(false);
 	});
 });
