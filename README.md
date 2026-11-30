@@ -128,7 +128,7 @@ A profile browser that no turn has used for 15 minutes is closed, and the next t
 
 ```bash
 cline --runbatch "D:\path\to\batches" --batch-prompt "D:\path\to\prompt.txt" \
-  -P claude-web -m claude-auto --profiles default,nn,m,mm --rotate-at 90
+  -P claude-web -m claude-auto --profiles default,nn,m,mm
 ```
 
 | Option | Meaning |
@@ -137,7 +137,7 @@ cline --runbatch "D:\path\to\batches" --batch-prompt "D:\path\to\prompt.txt" \
 | `--batch-prompt <file>` | Required. Sent first in every new chat. |
 | `-P <provider>`, `-m <model>` | Provider and model, as for any session. `cline models web` lists the ids. |
 | `--profiles a,b,c` | Browser profiles to rotate through when one hits its usage limit. |
-| `--rotate-at <1-100>` | Usage % at which the next profile takes over (default 90). |
+| `--rotate-at <1-100>` | Usage % at which the next profile takes over (default 90). Only for a provider that reports usage, now Claude; the others rotate on their own limit notice. |
 | `--fresh <N\|auto>` | Open a new chat every N batches, or decide automatically. |
 | `--esc <new\|same>` | After an Esc stop, `go` opens a new chat (`new`, default) or carries on (`same`). |
 

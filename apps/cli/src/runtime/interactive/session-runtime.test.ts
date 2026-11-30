@@ -623,6 +623,27 @@ describe("createInteractiveSessionRuntime", () => {
 		expect(runtime.getActiveSessionId()).toBe("session-2");
 	});
 
+	it("starts one session when a new-session reset comes while the first startup is connecting", async () => {
+		const manager = makeManager();
+		const gate = deferred<void>();
+		const runtime = await makeRuntime(manager);
+		createCliCoreMock.mockImplementation(async () => {
+			await gate.promise;
+			return manager;
+		});
+
+		// Startup begins and waits on the hub; the batch runner resets for its
+		// first new chat, then sends the prompt.
+		const boot = runtime.ensureReady();
+		await runtime.resetForNewSession();
+		const send = runtime.ensureReady();
+		gate.resolve();
+		await Promise.all([boot, send]);
+
+		expect(manager.start).toHaveBeenCalledOnce();
+		expect(runtime.getActiveSessionId()).toBe("session-1");
+	});
+
 	it("holds concurrent ensureReady during a restart instead of booting an empty session", async () => {
 		const manager = makeManager();
 		const runtime = await makeRuntime(manager);

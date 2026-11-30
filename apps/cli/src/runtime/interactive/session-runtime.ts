@@ -332,6 +332,7 @@ export function createInteractiveSessionRuntime(input: {
 		if (startupPromise) {
 			return await startupPromise;
 		}
+		const generation = sessionStartGeneration;
 		startupPromise = (async () => {
 			const manager = await ensureSessionManager();
 			const resumeSessionId = pendingResumeSessionId;
@@ -341,6 +342,14 @@ export function createInteractiveSessionRuntime(input: {
 			);
 			if (shutdownRequested) {
 				return;
+			}
+			if (generation !== sessionStartGeneration) {
+				// A new-session reset came while the hub was still connecting
+				// (the batch runner's first new chat at startup). Starting here as
+				// well would race the startup that follows the reset: two sessions,
+				// and the first turn lands in the one that loses the active slot.
+				// Hand over to that startup, or begin it.
+				return await ensureReady();
 			}
 			if (resumeSessionId) {
 				await startResumedSession(resumeSessionId, initialMessages);
