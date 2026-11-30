@@ -135,7 +135,7 @@ cline --runbatch "D:\path\to\batches" --batch-prompt "D:\path\to\prompt.txt" \
 |---|---|
 | `--runbatch <folder>` | Folder of batch files. Repeat it to queue more folders. |
 | `--batch-prompt <file>` | Required. Sent first in every new chat. |
-| `-P <provider>`, `-m <model>` | Provider and model, as for any session. |
+| `-P <provider>`, `-m <model>` | Provider and model, as for any session. `cline models web` lists the ids. |
 | `--profiles a,b,c` | Browser profiles to rotate through when one hits its usage limit. |
 | `--rotate-at <1-100>` | Usage % at which the next profile takes over (default 90). |
 | `--fresh <N\|auto>` | Open a new chat every N batches, or decide automatically. |

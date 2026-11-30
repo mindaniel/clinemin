@@ -6,6 +6,7 @@ import type { ToolPolicy } from "@cline/core";
 import { registerDisposable } from "@cline/shared";
 import type { Command } from "commander";
 import { registerHistoryCommand } from "./commands/history-command";
+import { registerModelsCommand } from "./commands/models-command";
 import {
 	CommanderError,
 	commanderToParsedArgs,
@@ -502,6 +503,10 @@ export async function runCli(): Promise<void> {
 			const doctorCmd = await createDoctorRuntimeCommand();
 			await doctorCmd.parseAsync(cmd.args, { from: "user" });
 		});
+
+	registerModelsCommand(program, writeln, (code) => {
+		ctx.exitCode = code;
+	});
 
 	registerHistoryCommand({
 		program,
