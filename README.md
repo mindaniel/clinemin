@@ -120,6 +120,29 @@ These drive a real Chrome window. On first use, or after `/profile` creates a ne
 
 `Tab` switches the browser between hidden and visible. The setting is kept per profile, so two terminals on two profiles can run one hidden and one visible.
 
+A profile browser that no turn has used for 15 minutes is closed, and the next turn opens it fresh. `CLINE_BROWSER_IDLE_CLOSE_MINUTES` changes the time, and 0 turns closing off.
+
+## Batch runs from the command line
+
+`--runbatch` opens the TUI, turns `/runbatch` on, applies the settings, loads the prompt and every `.txt` batch in the folder that has no `_reply` file yet, then types `go`:
+
+```bash
+cline --runbatch "D:\path\to\batches" --batch-prompt "D:\path\to\prompt.txt" \
+  -P claude-web -m claude-auto --profiles default,nn,m,mm --rotate-at 90
+```
+
+| Option | Meaning |
+|---|---|
+| `--runbatch <folder>` | Folder of batch files. Repeat it to queue more folders. |
+| `--batch-prompt <file>` | Required. Sent first in every new chat. |
+| `-P <provider>`, `-m <model>` | Provider and model, as for any session. |
+| `--profiles a,b,c` | Browser profiles to rotate through when one hits its usage limit. |
+| `--rotate-at <1-100>` | Usage % at which the next profile takes over (default 90). |
+| `--fresh <N\|auto>` | Open a new chat every N batches, or decide automatically. |
+| `--esc <new\|same>` | After an Esc stop, `go` opens a new chat (`new`, default) or carries on (`same`). |
+
+Replies are saved next to each batch as `<name>_reply.txt`. The log is in `~/.cline/data/logs/runbatch.log`. A bad option prints an error and exits with code 1. The run needs a terminal, because it runs in the TUI.
+
 ## Other providers
 
 Anthropic, OpenAI, Gemini, Bedrock, Vertex, OpenRouter, Ollama, LM Studio, and any OpenAI-compatible endpoint all still work — pick from the same provider list.
