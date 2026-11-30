@@ -169,13 +169,26 @@ export function BatchPanel(props: {
 					</text>
 				) : (
 					<text>
-						{rotation
-							.map((name) => {
-								const u = props.usage?.[name];
-								const spent = u?.fullUntil && u.fullUntil > now;
-								return `${name === props.currentProfile ? "▶ " : ""}${name} ${describeUsage(u)}${spent ? ` spent→${clockTime(u.fullUntil as number)}` : ""}`;
-							})
-							.join("   ")}
+						{rotation.map((name, i) => {
+							const u = props.usage?.[name];
+							const spent = u?.fullUntil && u.fullUntil > now;
+							const label = `${name} ${describeUsage(u)}${spent ? ` spent→${clockTime(u.fullUntil as number)}` : ""}`;
+							const gap = i > 0 ? "   " : "";
+							// The profile in use stands out: highlighted and marked "in use".
+							return name === props.currentProfile ? (
+								<span key={name}>
+									{gap}
+									<span bg={palette.selection} fg={palette.textOnSelection}>
+										{` ▶ ${label} `}
+									</span>
+									<span fg={palette.selection}> in use</span>
+								</span>
+							) : (
+								<span key={name} fg={spent ? "gray" : undefined}>
+									{`${gap}${label}`}
+								</span>
+							);
+						})}
 					</text>
 				)}
 			</box>

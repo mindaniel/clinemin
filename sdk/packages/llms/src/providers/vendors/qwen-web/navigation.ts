@@ -1,8 +1,8 @@
 import type { BasicLogger } from "@cline/shared";
 import { isSameChatLocation } from "../deepseek-web-v2";
+import { newChatUrl } from "../tool-pipeline/temporary-chat";
 import type { CdpClient } from "./browser";
 import type { QwenWebV2RuntimeConfig } from "./config";
-import { newChatUrl } from "../tool-pipeline/temporary-chat";
 import { QWEN_WEB_URL, sleep } from "./config";
 
 export async function waitForComposerReady(

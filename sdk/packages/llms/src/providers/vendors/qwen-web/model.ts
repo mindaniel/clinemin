@@ -121,7 +121,12 @@ function buildQwenPrompt(
  * profile rather than rotate away from one that is not spent.
  */
 export function qwenChatEndedMessage(serverError: string): string {
-	return `qwen-web: Qwen sent no reply, only "${serverError}" (chat ended). This usually means the chat is too long; start a new chat.`;
+	// Other errors ("Unknown error", a missing parent_id, HTTP 5xx) also leave
+	// the chat unusable, and a new chat is what clears them too.
+	const why = /request is ended/i.test(serverError)
+		? "This usually means the chat is too long"
+		: "This chat cannot carry on";
+	return `qwen-web: Qwen sent no reply, only "${serverError}" (chat ended). ${why}; start a new chat.`;
 }
 
 function createQwenWebModel(
