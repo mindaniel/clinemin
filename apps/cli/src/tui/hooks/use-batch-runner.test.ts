@@ -9,9 +9,11 @@ import {
 	byFileName,
 	earliestFree,
 	errorsAfter,
+	failedUntil,
 	isChatEndedError,
 	isLimitNotice,
 	isPageFailureError,
+	PAGE_FAILURE_PAUSE_MS,
 	parsePathList,
 	pickProfile,
 	RESET_MARGIN_MS,
@@ -352,5 +354,34 @@ describe("a web chat that grew too long", () => {
 				"qwen-web: Qwen page did not send the message: no request within 90s. Page says: You have reached today's chat limit.",
 			),
 		).toBe(true);
+	});
+});
+
+describe("failedUntil", () => {
+	const now = Date.parse("2026-12-01T10:45:00Z");
+	it("only pauses a profile whose browser failed, however often", () => {
+		const err =
+			"Could not connect to Chrome DevTools at http://127.0.0.1:11253 within 30s";
+		const a = failedUntil({}, err, now);
+		expect(a).toEqual({
+			kind: "paused",
+			until: now + PAGE_FAILURE_PAUSE_MS,
+			blanks: 0,
+		});
+		expect(failedUntil({ blanks: 1 }, err, now).kind).toBe("paused");
+	});
+	it("pauses on the first unexplained blank and refuses on the second", () => {
+		const a = failedUntil({}, "", now);
+		expect(a).toEqual({
+			kind: "paused",
+			until: now + PAGE_FAILURE_PAUSE_MS,
+			blanks: 1,
+		});
+		expect(failedUntil({ blanks: 1 }, "", now)).toEqual({ kind: "refused" });
+	});
+	it("reads a limit notice as a refusal", () => {
+		expect(
+			failedUntil({}, "Page says: You have reached today's chat limit.", now),
+		).toEqual({ kind: "refused" });
 	});
 });

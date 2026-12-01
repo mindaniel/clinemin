@@ -128,6 +128,11 @@ export interface ProfileUsage {
 	checkedAt?: number;
 	/** Turns refused in a row with no batch saved in between. */
 	refusals?: number;
+	/**
+	 * Blank turns in a row (no reply, no limit notice, no known browser
+	 * error) with no batch saved in between. See `failedUntil`.
+	 */
+	blanks?: number;
 }
 
 function parseTime(iso: string | undefined): number | undefined {
@@ -255,6 +260,31 @@ export function refusedUntil(
 		until = Math.max(until, floor);
 	}
 	return { until: Math.max(until, now + 60_000), weekly, refusals };
+}
+
+/**
+ * What to do with a profile whose turn failed twice with no reply text
+ * (`errors` is the first error line, if any): a limit notice in it is a
+ * refusal; a known browser failure (no connection to Chrome, the page did
+ * not send) only pauses the profile for PAGE_FAILURE_PAUSE_MS, however often;
+ * an unexplained blank pauses it the first time and is read as a refusal (a
+ * spent account that shows no notice) when it happens again with no batch
+ * saved in between.
+ */
+export function failedUntil(
+	u: ProfileUsage,
+	errors: string,
+	now: number,
+): { kind: "refused" } | { kind: "paused"; until: number; blanks: number } {
+	if (isLimitNotice(errors)) return { kind: "refused" };
+	const page = isPageFailureError(errors);
+	const blanks = page ? (u.blanks ?? 0) : (u.blanks ?? 0) + 1;
+	if (!page && blanks >= 2) return { kind: "refused" };
+	return {
+		kind: "paused",
+		until: Math.max(now + PAGE_FAILURE_PAUSE_MS, u.fullUntil ?? 0),
+		blanks,
+	};
 }
 
 function usable(u: ProfileUsage | undefined, now: number): boolean {
@@ -787,21 +817,18 @@ export function useBatchRunner(input: {
 		 * leaves its refusal count alone.
 		 */
 		const markFailed = (errors: string) => {
-			if (isLimitNotice(errors)) {
-				markRefused(errors);
-				return;
-			}
-			if (!isPageFailureError(errors)) {
-				markRefused("");
-				return;
-			}
 			const name = activeProfile();
 			const now = Date.now();
 			const old = usageRef.current[name] ?? {};
-			const until = Math.max(now + PAGE_FAILURE_PAUSE_MS, old.fullUntil ?? 0);
-			putUsage(name, { ...old, fullUntil: until });
+			const f = failedUntil(old, errors, now);
+			if (f.kind === "refused") {
+				putUsage(name, { ...old, blanks: 0 });
+				markRefused(isLimitNotice(errors) ? errors : "");
+				return;
+			}
+			putUsage(name, { ...old, fullUntil: f.until, blanks: f.blanks });
 			note(
-				`/runbatch: the page on profile ${name} failed again (${errors.slice(0, 200)}); not a limit. Trying it again at ${clockTime(until)}.`,
+				`/runbatch: no reply on profile ${name} (${errors.slice(0, 200) || "no error shown"}); not read as a limit. Trying it again at ${clockTime(f.until)}.`,
 			);
 		};
 
@@ -842,6 +869,7 @@ export function useBatchRunner(input: {
 						// The refusal streak stays, so a refusal right after this
 						// reset is read as the weekly cap.
 						...(old.refusals ? { refusals: old.refusals } : {}),
+						...(old.blanks ? { blanks: old.blanks } : {}),
 						...(!weekOver && typeof old.weekPercent === "number"
 							? {
 									weekPercent: old.weekPercent,
@@ -1052,11 +1080,12 @@ export function useBatchRunner(input: {
 					// Refused by the site: the batch stays pending and runs on the
 					// next profile, in a new chat with the prompt.
 					update(item.path, { status: "pending" });
+					const firstError = turnErrors.split("\n")[0]?.slice(0, 200) ?? "";
 					log(
-						`batch ${name} not saved (${isLimitNotice(reply) ? "limit notice" : reply ? wrongNow : "no reply"}); rotating`,
+						`batch ${name} not saved (${isLimitNotice(reply) ? "limit notice" : reply ? wrongNow : `no reply${firstError ? `: ${firstError}` : ""}`}); rotating`,
 					);
 					if (isLimitNotice(reply)) markRefused(reply);
-					else if (!reply) markFailed(turnErrors.split("\n")[0] ?? "");
+					else if (!reply) markFailed(firstError);
 					else markRefused("");
 					continue;
 				}
@@ -1092,7 +1121,8 @@ export function useBatchRunner(input: {
 					{
 						const prof = activeProfile();
 						const u = usageRef.current[prof];
-						if (u?.refusals) putUsage(prof, { ...u, refusals: 0 });
+						if (u?.refusals || u?.blanks)
+							putUsage(prof, { ...u, refusals: 0, blanks: 0 });
 					}
 					update(item.path, { status: "done", outPath: out });
 					note(
