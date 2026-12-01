@@ -37,7 +37,7 @@ import { stripPreviousUserBlock } from "../tool-pipeline/previous-user-dedupe";
 import { validateToolCalls } from "../tool-pipeline/tool-dispatcher";
 import type { ProviderFactoryResult } from "../types";
 import { connectBrowser } from "./browser";
-import { sendAndCapture } from "./capture";
+import { QWEN_NOT_SENT, sendAndCapture } from "./capture";
 import {
 	chatKeyFromPrompt,
 	extractQwenSessionId,
@@ -121,6 +121,9 @@ function buildQwenPrompt(
  * profile rather than rotate away from one that is not spent.
  */
 export function qwenChatEndedMessage(serverError: string): string {
+	// The message never left the page: not a chat that ended. /runbatch reads
+	// this as a page failure (or a limit, when the page text says so).
+	if (serverError.startsWith(QWEN_NOT_SENT)) return `qwen-web: ${serverError}`;
 	// Other errors ("Unknown error", a missing parent_id, HTTP 5xx) also leave
 	// the chat unusable, and a new chat is what clears them too.
 	const why = /request is ended/i.test(serverError)

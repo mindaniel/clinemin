@@ -219,8 +219,10 @@ export function buildSendScript(
 	options?: { model?: string; thinkingMode?: string },
 ): string {
 	const opts = options || {};
+	// Resolves to sendMessageToQwen's result: false when the composer was not
+	// found, so the caller fails at once instead of waiting for a reply.
 	return `(async () => {
         ${SEND_MESSAGE_SOURCE}
-        await sendMessageToQwen(${JSON.stringify(prompt)}, ${JSON.stringify(opts)});
-    })(); true;`;
+        return await sendMessageToQwen(${JSON.stringify(prompt)}, ${JSON.stringify(opts)});
+    })()`;
 }

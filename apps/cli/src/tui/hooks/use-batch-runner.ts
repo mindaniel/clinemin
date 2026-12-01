@@ -87,10 +87,17 @@ export function isChatEndedError(text: string): boolean {
  * again in a new chat on the same profile.
  */
 export function isPageFailureError(text: string): boolean {
-	return /could not read \w+'s finished reply|stopped responding to CDP|CDP timeout|timeout waiting for completion|issue connecting to|Qwen error/i.test(
+	return /could not read \w+'s finished reply|stopped responding to CDP|CDP timeout|timeout waiting for completion|issue connecting to|Qwen error|did not send the message|Could not connect to Chrome DevTools/i.test(
 		text,
 	);
 }
+
+/**
+ * A profile whose page failed twice in a row (not its account) is set aside
+ * this long, without counting as a refusal, so a broken page does not get
+ * the account marked spent for hours or a week.
+ */
+export const PAGE_FAILURE_PAUSE_MS = 15 * 60_000;
 
 /** Usage share at which a rotating run moves to the next profile. */
 export const DEFAULT_ROTATE_PERCENT = 90;
@@ -774,6 +781,31 @@ export function useBatchRunner(input: {
 		};
 
 		/**
+		 * The turn failed twice in the browser, not on the account (`errors`
+		 * is the first error line). A limit notice in it counts as a refusal;
+		 * anything else sets the profile aside for PAGE_FAILURE_PAUSE_MS and
+		 * leaves its refusal count alone.
+		 */
+		const markFailed = (errors: string) => {
+			if (isLimitNotice(errors)) {
+				markRefused(errors);
+				return;
+			}
+			if (!isPageFailureError(errors)) {
+				markRefused("");
+				return;
+			}
+			const name = activeProfile();
+			const now = Date.now();
+			const old = usageRef.current[name] ?? {};
+			const until = Math.max(now + PAGE_FAILURE_PAUSE_MS, old.fullUntil ?? 0);
+			putUsage(name, { ...old, fullUntil: until });
+			note(
+				`/runbatch: the page on profile ${name} failed again (${errors.slice(0, 200)}); not a limit. Trying it again at ${clockTime(until)}.`,
+			);
+		};
+
+		/**
 		 * With rotation on, move to a profile that is not spent, waiting for
 		 * the earliest reset when all are. A switch (or a wait) makes the next
 		 * batch open a new chat with the prompt. False when stopped meanwhile.
@@ -934,7 +966,7 @@ export function useBatchRunner(input: {
 						}
 						promptFailsRef.current = 0;
 						if (rotating()) {
-							markRefused("");
+							markFailed(why);
 							continue;
 						}
 						note(
@@ -1023,7 +1055,9 @@ export function useBatchRunner(input: {
 					log(
 						`batch ${name} not saved (${isLimitNotice(reply) ? "limit notice" : reply ? wrongNow : "no reply"}); rotating`,
 					);
-					markRefused(isLimitNotice(reply) ? reply : "");
+					if (isLimitNotice(reply)) markRefused(reply);
+					else if (!reply) markFailed(turnErrors.split("\n")[0] ?? "");
+					else markRefused("");
 					continue;
 				}
 				if (isLimitNotice(reply)) {

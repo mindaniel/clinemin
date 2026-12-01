@@ -106,10 +106,25 @@ export async function sendAndCapture(
 		bodyResolve?.();
 	};
 
+	// Set once the page starts the completion request, i.e. the message
+	// really went out.
+	let requestStarted = false;
+	const onRequestWillBeSent = (
+		event: { request?: { url?: string } },
+		eventSessionId?: string,
+	) => {
+		if (eventSessionId !== cdpSessionId) return;
+		if ((event.request?.url ?? "").includes(QWEN_API_ENDPOINT)) {
+			requestStarted = true;
+		}
+	};
+
+	cdp.on("Network.requestWillBeSent", onRequestWillBeSent);
 	cdp.on("Network.responseReceived", onResponseReceived);
 	cdp.on("Network.loadingFinished", onLoadingFinished);
 	cdp.on("Network.loadingFailed", onLoadingFailed);
 	let stopBannerWatch = () => {};
+	let stopSendWatch = () => {};
 
 	try {
 		await cdp.send("Network.enable", {}, cdpSessionId);
@@ -126,7 +141,7 @@ export async function sendAndCapture(
 
 		const bannersBefore = await countErrorBanners(cdp, cdpSessionId);
 
-		await cdp.send(
+		const sent = await cdp.send(
 			"Runtime.evaluate",
 			{
 				expression: buildSendScript(prompt, sendOptions),
@@ -135,6 +150,20 @@ export async function sendAndCapture(
 			},
 			cdpSessionId,
 		);
+		if (sent?.result?.value === false) {
+			// The page had no usable message box: nothing was sent, so no
+			// reply can come. Fail now, not after the 20-minute timeout.
+			const page = await pageTail(cdp, cdpSessionId);
+			const failure = `${QWEN_NOT_SENT}: message box not found${page ? `. Page says: ${page}` : ""}`;
+			logger?.error?.(`[qwen-web] ${failure}`);
+			return {
+				text: "",
+				finishReason: "stop",
+				usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+				rawBody: "",
+				serverError: failure,
+			};
+		}
 
 		// A cancelled turn has to stop waiting here. Until this returns the CLI
 		// still counts the turn as running and refuses the next message, so
@@ -150,14 +179,29 @@ export async function sendAndCapture(
 				bodyResolve?.();
 			},
 		);
+		// The message box took the text but the page never sent it (a
+		// disabled send button, a dialog or notice over the chat): give up
+		// after SEND_START_TIMEOUT_MS and say what the page shows.
+		{
+			const t = setTimeout(async () => {
+				if (requestStarted || capturedBody) return;
+				const page = await pageTail(cdp, cdpSessionId);
+				pageError ??= `${QWEN_NOT_SENT}: no request within ${Math.round(SEND_START_TIMEOUT_MS / 1000)}s${page ? `. Page says: ${page}` : ""}`;
+				bodyResolve?.();
+			}, SEND_START_TIMEOUT_MS);
+			stopSendWatch = () => clearTimeout(t);
+		}
+		let responseTimer: ReturnType<typeof setTimeout> | undefined;
 		const timeoutPromise = new Promise<void>((resolve) => {
-			setTimeout(resolve, config.responseTimeoutMs);
+			responseTimer = setTimeout(resolve, config.responseTimeoutMs);
 		});
 		try {
 			await Promise.race([bodyCaptured, timeoutPromise, cancelled.promise]);
 		} finally {
+			clearTimeout(responseTimer);
 			cancelled.dispose();
 			stopBannerWatch();
+			stopSendWatch();
 		}
 
 		const failure =
@@ -220,10 +264,38 @@ export async function sendAndCapture(
 		};
 	} finally {
 		stopBannerWatch();
+		stopSendWatch();
+		cdp.off("Network.requestWillBeSent", onRequestWillBeSent);
 		cdp.off("Network.responseReceived", onResponseReceived);
 		cdp.off("Network.loadingFinished", onLoadingFinished);
 		cdp.off("Network.loadingFailed", onLoadingFailed);
 		await cdp.send("Network.disable", {}, cdpSessionId).catch(() => {});
+	}
+}
+
+/** Start of the error for a turn whose message never left the page. */
+export const QWEN_NOT_SENT = "Qwen page did not send the message";
+
+/** How long after typing the page has to start the completion request. */
+export const SEND_START_TIMEOUT_MS = 90_000;
+
+/** The last visible text on the page, one line, for an error message. */
+async function pageTail(cdp: CdpClient, cdpSessionId: string): Promise<string> {
+	try {
+		const r = await cdp.send(
+			"Runtime.evaluate",
+			{
+				expression:
+					'(() => { const t = document.body ? document.body.innerText : ""; return t.slice(-300); })()',
+				returnByValue: true,
+			},
+			cdpSessionId,
+		);
+		return String(r?.result?.value ?? "")
+			.replace(/\s+/g, " ")
+			.trim();
+	} catch {
+		return "";
 	}
 }
 

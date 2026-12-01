@@ -338,10 +338,19 @@ describe("a web chat that grew too long", () => {
 			"[claude-web] could not read Claude's finished reply (no completion response seen; conversation API fallback failed: Error: CDP timeout: Runtime.evaluate).",
 			"[claude-web] timeout waiting for completion response (1200000ms)",
 			"Qwen error: Oops! There was an issue connecting to Qwen3.7-Plus. Unknown error",
+			"qwen-web: Qwen page did not send the message: no request within 90s. Page says: New chat",
+			"qwen-web: Qwen page did not send the message: message box not found",
+			"Could not connect to Chrome DevTools at http://127.0.0.1:11253 within 30s: ECONNREFUSED",
 		]) {
 			expect(isPageFailureError(text)).toBe(true);
 		}
 		expect(isPageFailureError("Model returned empty response")).toBe(false);
 		expect(isPageFailureError("You've reached your usage limit")).toBe(false);
+		// An unsent message whose page shows a limit notice is a limit.
+		expect(
+			isLimitNotice(
+				"qwen-web: Qwen page did not send the message: no request within 90s. Page says: You have reached today's chat limit.",
+			),
+		).toBe(true);
 	});
 });
