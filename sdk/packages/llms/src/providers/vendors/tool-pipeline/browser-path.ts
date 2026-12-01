@@ -112,7 +112,21 @@ export function findChromePath(): string | undefined {
  * builds ignore feature names they do not know.
  */
 export const NO_BROWSER_SIGNIN_ARG =
-	"--disable-features=msImplicitSignin,msSeamlessWebToBrowserSignIn,msEnableWebToBrowserSignIn";
+	"--disable-features=msImplicitSignin,msSeamlessWebToBrowserSignIn,msEnableWebToBrowserSignIn,CalculateNativeWinOcclusion";
+
+/**
+ * Keep a chat page running at full speed while its window is behind other
+ * windows or minimised. Otherwise Chrome throttles the background renderer's
+ * timers and, on Windows, stops painting a covered window
+ * (CalculateNativeWinOcclusion, disabled in NO_BROWSER_SIGNIN_ARG since only
+ * one --disable-features is honoured), so on a slow machine the page could
+ * fail to load or never send the message.
+ */
+export const NO_THROTTLE_ARGS = [
+	"--disable-background-timer-throttling",
+	"--disable-renderer-backgrounding",
+	"--disable-backgrounding-occluded-windows",
+];
 
 /**
  * Get a profile directory ready for launch: signed out of Edge's browser

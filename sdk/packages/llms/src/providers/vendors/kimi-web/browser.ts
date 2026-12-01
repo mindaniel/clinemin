@@ -19,6 +19,7 @@ import {
 	browserNotFoundMessage,
 	findChromePath,
 	NO_BROWSER_SIGNIN_ARG,
+	NO_THROTTLE_ARGS,
 	prepareBrowserProfile,
 } from "../tool-pipeline/browser-path";
 import { registerLaunchedBrowser } from "../tool-pipeline/browser-processes";
@@ -108,6 +109,7 @@ export async function connectBrowser(
 		"--no-first-run",
 		"--no-default-browser-check",
 		NO_BROWSER_SIGNIN_ARG,
+		...NO_THROTTLE_ARGS,
 		"--remote-allow-origins=*",
 		Kimi_WEB_URL,
 	];

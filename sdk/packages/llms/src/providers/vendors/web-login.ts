@@ -39,6 +39,7 @@ import {
 	browserNotFoundMessage,
 	findChromePath,
 	NO_BROWSER_SIGNIN_ARG,
+	NO_THROTTLE_ARGS,
 	prepareBrowserProfile,
 } from "./tool-pipeline/browser-path";
 import { getActiveBrowserProfile } from "./tool-pipeline/browser-profiles";
@@ -187,6 +188,7 @@ export async function openWebProviderLogin(
 		"--no-first-run",
 		"--no-default-browser-check",
 		NO_BROWSER_SIGNIN_ARG,
+		...NO_THROTTLE_ARGS,
 		"--remote-allow-origins=*",
 		target.url,
 	];
