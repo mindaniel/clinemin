@@ -567,6 +567,11 @@ export function useBatchRunner(input: {
 	setChatView: () => void;
 	/** Web provider: send messages verbatim (no system prompt or labels). */
 	verbatim: boolean;
+	/**
+	 * The provider in use. Usage readings belong to one provider (a profile
+	 * spent on Qwen is fresh on Gemini), so they are dropped when it changes.
+	 */
+	providerId?: string;
 	/** Start a new chat (what /clear does). */
 	newChat: () => Promise<void>;
 	/** The model's input budget in tokens, when known (not used on web chats). */
@@ -672,6 +677,22 @@ export function useBatchRunner(input: {
 		[log, session],
 	);
 
+	// The provider the usage readings were taken on.
+	const usageProviderRef = useRef(input.providerId);
+	const syncProvider = useCallback(() => {
+		const id = input.providerId;
+		if (id === usageProviderRef.current) return;
+		const had = Object.keys(usageRef.current).length > 0;
+		usageProviderRef.current = id;
+		usageRef.current = {};
+		setUsage({});
+		if (had)
+			log(
+				`provider now ${id ?? "?"}: usage readings from the last one cleared`,
+			);
+	}, [input.providerId, log]);
+	useEffect(syncProvider, [syncProvider]);
+
 	const putUsage = useCallback((name: string, u: ProfileUsage) => {
 		usageRef.current = { ...usageRef.current, [name]: u };
 		setUsage(usageRef.current);
@@ -736,6 +757,7 @@ export function useBatchRunner(input: {
 			note("/runbatch: carrying on after Esc in a new chat with the prompt.");
 		}
 		escStoppedRef.current = false;
+		syncProvider();
 		let done = 0;
 		const rotating = () => rotationRef.current.length > 0;
 		setCurrentProfile(activeProfile());
@@ -1147,7 +1169,16 @@ export function useBatchRunner(input: {
 			).length;
 			note(`/runbatch: ${done} saved this run, ${left} pending.`);
 		}
-	}, [activeProfile, input, log, note, putUsage, session, update]);
+	}, [
+		activeProfile,
+		input,
+		log,
+		note,
+		putUsage,
+		session,
+		syncProvider,
+		update,
+	]);
 
 	/** The tick-box dialog: pick the profiles to rotate and the threshold. */
 	const openPicker = useCallback(async () => {

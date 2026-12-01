@@ -799,6 +799,7 @@ function App(props: TuiProps) {
 	const batchRunner = useBatchRunner({
 		runTurnRef: batchTurnRef,
 		verbatim: isWebChatProvider(props.config.providerId),
+		providerId: props.config.providerId,
 		newChat: clearConversation,
 		maxInputTokens: resolveModelMaxInputTokens(props.config),
 		webChatTokenLimit: webChatFreshTokens(props.config.providerId),
