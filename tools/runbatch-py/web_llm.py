@@ -34,6 +34,12 @@ import cline_profiles as cp  # noqa: E402  (clinemin's saved profiles, ports, br
 VENV_PY = os.environ.get("RUNBATCH_PYTHON", sys.executable)  # a python with playwright
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0")
+# Keep a covered / background chat window painting and its timers running
+# (2026-12-02: with two runs open, a covered Kimi window never showed its input
+# box). Same flags as clinemin's provider launch (commit bd59fe406).
+KEEP_AWAKE = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+              "--disable-backgrounding-occluded-windows",
+              "--disable-features=CalculateNativeWinOcclusion"]
 HOME = pathlib.Path.home()
 # Visible window by default (user 2026-11-25: headless may be what gets the
 # accounts logged out / noticed). WEB_LLM_HEADLESS=1, or no screen, -> headless.
@@ -76,7 +82,8 @@ PROVIDERS = {
     "grok": dict(
         url="https://grok.com/",
         composer='textarea, [contenteditable="true"]',
-        reply='[data-testid="assistant-message"] .response-content-markdown',
+        # 2026-12-02: .response-content-markdown is gone
+        reply='[data-testid="assistant-message"] [data-response-markdown="true"]',
         code="pre",
         busy='[data-testid="chat-transcript-scroller"][aria-busy="true"], button[aria-label*="Stop" i]',
         logged_out='a[href*="sign-in"], a:has-text("Sign in"), button:has-text("Sign in")',
@@ -107,7 +114,8 @@ PROVIDERS = {
         reply=".response-message-content.phase-answer .custom-qwen-markdown",
         code="pre",
         busy='button[aria-label*="Stop" i], .stop-button',
-        logged_out='a[href*="/auth"], button:has-text("Log in"), button:has-text("Sign in")',
+        # not a[href*="/auth"]: the temporary-chat page has such a link while signed in
+        logged_out='button:has-text("Log in"), button:has-text("Sign in")',
     ),
 }
 
@@ -116,8 +124,9 @@ PROVIDERS = {
 # temporary-chat.ts (checked against the live sites, Nov 2026). DeepSeek and
 # Kimi have no such mode: a normal chat is used.
 TEMP_URL = {"chatgpt": "https://chatgpt.com/?temporary-chat=true",
-            "claude": "https://claude.ai/new?incognito",
-            "qwen": "https://chat.qwen.ai/?temporary-chat=true"}
+            "claude": "https://claude.ai/new?incognito"}
+# Qwen: its temporary-chat page shows a Log in button while signed in and then
+# hangs (2026-12-02) -- user: Qwen uses a normal chat, like Kimi and DeepSeek.
 TEMP_BUTTON = {"gemini": ("turn on temporary chat|temporary chat|bật cuộc trò chuyện tạm thời|trò chuyện tạm thời",
                           "turn off temporary|exit temporary|tắt cuộc trò chuyện tạm thời"),
                "grok": ("switch to private chat", "exit private chat"),
@@ -217,7 +226,7 @@ class WebChat:
         if not cp.running(prof, port):           # clinemin's browser not open: start one
             prof.mkdir(parents=True, exist_ok=True)
             args = [cp.find_browser(), f"--user-data-dir={prof}", f"--remote-debugging-port={port}",
-                    "--no-first-run", "--no-default-browser-check", "--window-size=1300,900"]
+                    "--no-first-run", "--no-default-browser-check", "--window-size=1300,900"] + KEEP_AWAKE
             if self.headless:
                 args += ["--headless=new", f"--user-agent={UA}"]
             self.proc = subprocess.Popen(args + ["about:blank"], stdout=subprocess.DEVNULL,
@@ -363,10 +372,20 @@ class WebChat:
         typed, body, _ = pa.plan(self.name, prompt, prompt_limit(self.name))
         self.page.evaluate(DISMISS)        # pop-ups that came up late (Qwen's ad)
         box = self.page.locator(self.cfg["composer"]).first
-        box.click()
+
+        def focus():
+            # a pop-up layer over the box (Qwen ad, Copilot overlay) makes a real
+            # click fail with "intercepts pointer events": dismiss, then focus in-page
+            try:
+                box.click(timeout=5000)
+            except Exception:
+                self.page.evaluate(DISMISS)
+                self.page.keyboard.press("Escape")
+                box.evaluate("e => { e.scrollIntoView({block: 'center'}); e.focus(); }")
+        focus()
         if body:
             self._attach(body)
-            box.click()
+            focus()
         self.page.keyboard.insert_text(typed)   # one paste-like insert (ProseMirror / Quill)
         time.sleep(1)
         if self.cfg.get("send"):
@@ -531,14 +550,14 @@ def ask_session(name, prompts, timeout=900, temporary=False, gap=20, log=None):
 
 
 def ask_session_job(job, prompts, timeout=900, first=None, log=None, temporary=None, gap=20):
-    """ask_session down ORDERS[job] (DeepSeek left out when temporary). A site
+    """ask_session down ORDERS[job] (DeepSeek: chat deleted after, when temporary). A site
     that fails part-way is dropped and the WHOLE session restarts on the next
     site, since later messages lean on the earlier ones. Returns (who, code, replies, err)."""
     log = log or (lambda m: print(m, file=sys.stderr, flush=True))
     if temporary is None:
         temporary = job == "news"
-    # DeepSeek has no temporary chat: left out only when the chat must be temporary
-    order = [n for n in ORDERS.get(job, ORDERS["main"]) if not (temporary and n == "deepseek")]
+    # DeepSeek has no temporary chat: when temporary, its chat is deleted afterwards
+    order = list(ORDERS.get(job, ORDERS["main"]))
     if first in order:
         order.remove(first)
         order.insert(0, first)
@@ -599,7 +618,7 @@ def ask_job(job, prompt, timeout=900, first=None, log=None, temporary=None):
         if name == "deepseek":
             sys.path.insert(0, str(HERE))
             import deepseek_browser
-            code, out, err = deepseek_browser.ask_subprocess(prompt, timeout=timeout)
+            code, out, err = deepseek_browser.ask_subprocess(prompt, timeout=timeout, temporary=temporary)
         else:
             if refusal(name, prompt):
                 continue
@@ -620,7 +639,7 @@ def ask_any(prompt, timeout=900, order=ORDERS["main"]):
         if name == "deepseek":
             sys.path.insert(0, str(HERE))
             import deepseek_browser
-            code, out, err = deepseek_browser.ask_subprocess(prompt, timeout=timeout)
+            code, out, err = deepseek_browser.ask_subprocess(prompt, timeout=timeout, temporary=temporary)
         else:
             code, out, err = ask_subprocess(name, prompt, timeout)
         if code == 0 and out.strip():

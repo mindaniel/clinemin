@@ -30,6 +30,9 @@ import web_llm  # noqa: E402
 
 SITES = "deepseek,chatgpt,gemini,copilot,qwen,claude,grok,kimi"
 MAX_TRIES = 3
+# messages per chat where a site stalls on longer chats (2026-12-02: ChatGPT
+# stops answering on the 3rd long message of a chat; 2 work every time)
+PER_CHAT_CAP = {"chatgpt": 2, "copilot": 4}   # copilot: 5th message stalls
 
 
 def rules_text(prompt_file):
@@ -63,21 +66,28 @@ def later_pages(rep, head=1200):
     return rep[:min(head, m.start())].rstrip() + "\n[...]\n" + rep[m.start():]
 
 
-def parse(reply, want):
-    got = {}
-    for line in (reply or "").splitlines():
-        line = line.strip().strip("`").strip()
-        if not line.startswith("{"):
-            continue
+def parse(reply, want, key="forecasts"):
+    """{report_id: one-line JSON} for every JSON object in the reply that names a
+    report we sent and carries the `key` list -- one object per line, or spread
+    over several lines / inside a code block (Claude pretty-prints)."""
+    got, dec, text, i = {}, json.JSONDecoder(), reply or "", 0
+    # Claude's page shows typographic quotes: “report_id”: “123” is not JSON
+    text = text.replace("\u201c", '"').replace("\u201d", '"')
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            break
         try:
-            o = json.loads(line)
-        except Exception:
+            o, end = dec.raw_decode(text, i)
+        except ValueError:
+            i += 1
             continue
-        rid = str(o.get("report_id", "")).strip()
-        if rid in want and isinstance(o.get("forecasts"), list):
-            got[rid] = json.dumps(o, ensure_ascii=False)
+        if isinstance(o, dict):
+            rid = str(o.get("report_id", "")).strip()
+            if rid in want and isinstance(o.get(key), list):
+                got[rid] = json.dumps(o, ensure_ascii=False)
+        i = end
     return got
-
 
 def limit(site):
     return 15000 if site == "deepseek" else web_llm.prompt_limit(site)
@@ -91,6 +101,14 @@ def main():
     ap.add_argument("--per-chat", type=int, default=6, help="messages per chat before a new one")
     ap.add_argument("--gap", type=int, default=20, help="seconds between messages in a chat")
     ap.add_argument("--rest", type=int, default=30, help="seconds between chats")
+    ap.add_argument("--worker", default="0/1",
+                    help="i/n: this run takes every n-th batch starting at i, so n runs "
+                         "(each with its own --sites) can work in parallel on one folder")
+    ap.add_argument("--key", default="forecasts",
+                    help="list field every reply line must carry (default forecasts)")
+    ap.add_argument("--temporary", action="store_true",
+                    help="anonymous chats: temporary chat where the site has one; DeepSeek's "
+                         "chat is deleted afterwards; Kimi has no such mode (normal chat)")
     ap.add_argument("--later-pages", action="store_true",
                     help="send only the header + '--- page N ---' parts; skip reports without them "
                          "(recheck set). Their batches get no reply file; merge only what came back.")
@@ -106,6 +124,8 @@ def main():
             o = json.loads(line)
             done[o["rid"]] = o
     batches = sorted(b for b in folder.glob("batch_*.txt") if "_reply" not in b.name)
+    wi, wn = (int(x) for x in a.worker.split("/"))
+    batches = batches[wi::wn]
     replied = lambda b: bool(list(folder.glob(b.stem + "_reply*.txt")))
     todo = [(b, rid, rep) for b in batches if not replied(b)
             for rid, rep in reports(b) if rid not in done]
@@ -134,7 +154,7 @@ def main():
 
         # build this chat's messages from the next reports
         msgs, sent, q = [], [], list(todo)
-        while q and len(msgs) < a.per_chat:
+        while q and len(msgs) < min(a.per_chat, PER_CHAT_CAP.get(site, a.per_chat)):
             head = rules + "\n\n" if not msgs else "Next reports, same rules:\n\n"
             room = limit(site) - len(head) - 300
             group, size = [], 0
@@ -149,12 +169,16 @@ def main():
 
         t0 = time.time()
         who, code, replies, err = site, *web_llm.ask_session(
-            site, msgs, timeout=600, temporary=False, gap=a.gap)
+            site, msgs, timeout=600, temporary=a.temporary, gap=a.gap)
         n_ok = 0
         with state.open("a", encoding="utf-8") as fh:
             for i, group in enumerate(sent):
                 want = {it[1] for it, _ in group}
-                got = parse(replies[i], want) if i < len(replies) else {}
+                got = parse(replies[i], want, a.key) if i < len(replies) else {}
+                if i < len(replies) and not got:      # keep it: why did nothing parse?
+                    with (folder / "runbatch_bad_replies.txt").open("a", encoding="utf-8") as bad:
+                        bad.write(f"\n===== {time.strftime('%F %T')} {site} message {i + 1} =====\n"
+                                  f"{replies[i][:4000]}\n")
                 for (b, rid, _), _r in group:
                     if rid in got:
                         done[rid] = {"rid": rid, "batch": b.name, "site": site, "line": got[rid]}

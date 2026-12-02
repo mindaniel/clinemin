@@ -30,6 +30,12 @@ LOCK = pathlib.Path(str(PROFILE) + ".runbatch.lock")  # one run at a time
 VENV_PY = os.environ.get("RUNBATCH_PYTHON", sys.executable)  # a python with playwright
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0")
+# Keep a covered / background chat window painting and its timers running
+# (2026-12-02: with two runs open, a covered Kimi window never showed its input
+# box). Same flags as clinemin's provider launch (commit bd59fe406).
+KEEP_AWAKE = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+              "--disable-backgrounding-occluded-windows",
+              "--disable-features=CalculateNativeWinOcclusion"]
 URL = "https://chat.deepseek.com/"
 COMPOSER = "textarea"
 # Visible window by default (user 2026-11-25: headless may be what gets the
@@ -127,8 +133,9 @@ def _file_statuses(value, out):
             _file_statuses(v, out)
 
 
-def _ask_once(prompt, timeout):
-    p = subprocess.Popen([VENV_PY, os.path.abspath(__file__), "ask"],
+def _ask_once(prompt, timeout, temporary=False):
+    env = {**os.environ, "WEB_LLM_TEMPORARY": "1" if temporary else "0"}
+    p = subprocess.Popen([VENV_PY, os.path.abspath(__file__), "ask"], env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, encoding="utf-8", **cp.popen_group())
     try:
@@ -145,7 +152,7 @@ def _ask_once(prompt, timeout):
 RETRY_WAITS = (20, 60, 120)
 
 
-def ask_subprocess(prompt, timeout=900):
+def ask_subprocess(prompt, timeout=900, temporary=False):
     """Run one `ask` in its own process group; on timeout kill the whole group
     (python + Edge). A stalled page, rate limit or empty reply is retried up to
     3 more times with a fresh browser; logged out (exit 2) is not. Returns
@@ -153,14 +160,14 @@ def ask_subprocess(prompt, timeout=900):
     refusal = pa.plan("deepseek", prompt, MAX_PROMPT)[2]
     if refusal:                      # never sendable: do not retry it
         return 1, "", refusal
-    code, out, err = _ask_once(prompt, timeout)
+    code, out, err = _ask_once(prompt, timeout, temporary)
     for wait in RETRY_WAITS:
         if (code == 0 and out.strip()) or code == 2:
             break
         print(f"deepseek web: attempt failed (exit {code}: {err.strip()[-120:]}), "
               f"retrying in {wait}s", file=sys.stderr, flush=True)
         time.sleep(wait if code != 3 else wait * 2)
-        code, out, err = _ask_once(prompt, timeout)
+        code, out, err = _ask_once(prompt, timeout, temporary)
     return code, out, err
 
 
@@ -179,7 +186,7 @@ class DeepSeekBrowser:
         if not cp.running(PROFILE, PORT):        # clinemin's browser not open: start one
             PROFILE.mkdir(parents=True, exist_ok=True)
             args = [cp.find_browser(), f"--user-data-dir={PROFILE}", f"--remote-debugging-port={PORT}",
-                    "--no-first-run", "--no-default-browser-check", "--window-size=1300,900"]
+                    "--no-first-run", "--no-default-browser-check", "--window-size=1300,900"] + KEEP_AWAKE
             if self.headless:
                 args += ["--headless=new", f"--user-agent={UA}"]
             self.proc = subprocess.Popen(args + ["about:blank"], stdout=subprocess.DEVNULL,
@@ -215,6 +222,25 @@ class DeepSeekBrowser:
         finally:
             cp.kill_tree(self.proc)               # only a browser this run started
             self.lock.__exit__()
+
+    def delete_chat(self):
+        """'Anonymous' for DeepSeek, which has no temporary chat (2026-12-02):
+        delete the conversation on this page, as the signed-in user, so it does
+        not stay in the account's history. True when DeepSeek confirmed."""
+        sid = self.page.url.rstrip("/").split("/")[-1]
+        if "/chat/s/" not in self.page.url:
+            return False
+        try:
+            code, body = self.page.evaluate("""async (sid) => {
+              let tok = localStorage.getItem('userToken'); try { tok = JSON.parse(tok).value || tok } catch (e) {}
+              const r = await fetch('/api/v0/chat_session/delete', {method: 'POST',
+                headers: {'content-type': 'application/json', 'authorization': 'Bearer ' + tok},
+                body: JSON.stringify({chat_session_id: sid})});
+              return [r.status, await r.text()];
+            }""", sid)
+            return code == 200 and '"code":0' in body
+        except Exception:
+            return False
 
     def _new_chat(self):
         for attempt in range(3):           # the page sometimes stalls: reload it
@@ -332,6 +358,8 @@ if __name__ == "__main__":
                         time.sleep(job.get("gap", 20))
                     r = ds.ask(pr, timeout_s=job.get("timeout", 600), cont=i > 0)
                     print(json.dumps({"i": i, "reply": r}, ensure_ascii=False), flush=True)
+                if os.environ.get("WEB_LLM_TEMPORARY") == "1" and not ds.delete_chat():
+                    print("deepseek: chat not deleted", file=sys.stderr)
         except NotLoggedIn as exc:
             print(f"deepseek: {exc}", file=sys.stderr)
             sys.exit(2)
@@ -352,6 +380,8 @@ if __name__ == "__main__":
     try:
         with DeepSeekBrowser() as ds:
             print(ds.ask(prompt))
+            if os.environ.get("WEB_LLM_TEMPORARY") == "1":
+                ds.delete_chat()
     except NotLoggedIn as exc:
         print(f"deepseek: {exc}", file=sys.stderr)
         sys.exit(2)
