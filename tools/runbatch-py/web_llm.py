@@ -84,7 +84,8 @@ PROVIDERS = {
     "claude": dict(
         url="https://claude.ai/new",
         composer='div[contenteditable="true"].ProseMirror, div[contenteditable="true"]',
-        reply='[data-testid="assistant-message"] [data-perf-reply-text]',
+        # 2026-12-02: data-perf-reply-text is gone; the whole assistant message
+        reply='[data-testid="assistant-message"]',
         code="pre",
         busy='[data-testid="assistant-message"][data-is-streaming="true"], button[aria-label*="Stop" i]',
         logged_out='a[href*="/login"], button:has-text("Continue with Google")',
@@ -396,6 +397,8 @@ class WebChat:
             raise RuntimeError(f"{self.name} page error: {last}")
         self.chat_url = self.page.url
         # Gemini appends its "Yes" quick-reply chip (Vietnamese UI: "Có") to the text
+        # Claude starts the message with a screen-reader summary line
+        last = re.sub(r"^Claude responded:[^\n]*\n+", "", last)
         return re.sub(r"\n+(Có|Yes)\s*$", "", last)
 
 
