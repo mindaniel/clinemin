@@ -29,6 +29,7 @@ How it works:
 - **Progress lives in `<folder>/runbatch_state.jsonl`:** stop it any time and run it again to carry on.
 - **Every chat is saved** at the end of its session, also when a message failed, as `<folder>/chats/<time>_<site>.json` (turns) and `.md` (`## Q` / `## A1` ...). The page is scrolled to the top first, so older turns load as well. If a message ran out of time because its reply streamed in slowly, the reply is taken from the saved chat (message i = answer i, since every session starts a new chat). DeepSeek is not saved this way.
 - **Any chat can be exported by hand,** with nothing sent: `python web_llm.py export gemini <chat URL> out.md` (ChatGPT, Gemini; on other sites only the answers).
+- **By hand in the browser:** paste `export_chat_console.js` into the DevTools console (F12) on an open Gemini or ChatGPT chat; it downloads `<site>_conversation.md`.
 - **A leftover draft in the composer** (ChatGPT keeps unsent text) is cleared before typing, so it is not sent along with the prompt.
 - **A site that is logged out is dropped;** one that is rate limited or failing rests 30 minutes.
 
@@ -48,4 +49,4 @@ Other environment variables:
 - `RUNBATCH_PYTHON`: the Python that has Playwright, if it isn't this one.
 - `WEB_LLM_HEADLESS=1`: run with no visible window.
 
-Files: `runbatch.py` (the loop), `web_llm.py` and `deepseek_browser.py` (page driving, one chat per session), `paste_attach.py` (long text as a pasted file), `cline_profiles.py`.
+Files: `runbatch.py` (the loop), `web_llm.py` and `deepseek_browser.py` (page driving, one chat per session), `paste_attach.py` (long text as a pasted file), `cline_profiles.py`, `export_chat_console.js` (chat export from the browser console).
