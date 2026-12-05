@@ -112,6 +112,9 @@ def main():
     ap.add_argument("--later-pages", action="store_true",
                     help="send only the header + '--- page N ---' parts; skip reports without them "
                          "(recheck set). Their batches get no reply file; merge only what came back.")
+    ap.add_argument("--no-save-chats", action="store_true",
+                    help="do not save each chat to <folder>/chats/ (saved by default; a reply "
+                         "that came in after its wait ran out is taken from the saved chat)")
     a = ap.parse_args()
 
     folder = Path(a.folder)
@@ -168,8 +171,22 @@ def main():
             sent.append(group)
 
         t0 = time.time()
+        saved = None if a.no_save_chats or site == "deepseek" else \
+            folder / "chats" / f"{time.strftime('%Y%m%d_%H%M%S')}_{site}.json"
         who, code, replies, err = site, *web_llm.ask_session(
-            site, msgs, timeout=600, temporary=a.temporary, gap=a.gap)
+            site, msgs, timeout=600, temporary=a.temporary, gap=a.gap, export=saved)
+        recovered = 0
+        if saved and saved.exists() and len(replies) < len(msgs):
+            # a slow stream: ask() gave up on a message whose answer did arrive later.
+            # The chat is new for this session, so answer i belongs to message i.
+            try:
+                answers = [t["text"] for t in json.loads(saved.read_text(encoding="utf-8"))
+                           if t["role"] == "answer"]
+            except Exception:
+                answers = []
+            while len(replies) < min(len(msgs), len(answers)):
+                replies.append(answers[len(replies)])
+                recovered += 1
         n_ok = 0
         with state.open("a", encoding="utf-8") as fh:
             for i, group in enumerate(sent):
@@ -189,6 +206,7 @@ def main():
         n_sent = sum(len(g) for g in sent)
         print(f"{time.strftime('%H:%M')} {site}: {len(replies)}/{len(msgs)} messages, "
               f"{n_ok}/{n_sent} reports ok, {time.time() - t0:.0f}s"
+              + (f", {recovered} taken from the saved chat" if recovered else "")
               + ("" if code == 0 else f"  (exit {code}: {err.strip()[-120:]})"), flush=True)
         if code == 2:
             off[site] = float("inf")

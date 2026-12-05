@@ -8,6 +8,7 @@ chatgpt-web / gemini-web), used as backups when DeepSeek fails.
     python lib/web_llm.py ask   chatgpt|gemini < prompt.txt
     python lib/web_llm.py status [name ...]      # signed in? opens each page, sends nothing
     python lib/web_llm.py any < prompt.txt       # ORDERS["main"]: ChatGPT, Gemini, DeepSeek, ...
+    python lib/web_llm.py export gemini <chat URL> [out.md]   # whole chat as markdown, sends nothing
 
 From code (works from a python without playwright):
     import web_llm
@@ -58,12 +59,14 @@ PROVIDERS = {
         code="[data-chatgpt-copy-code], pre",
         busy='button[data-testid="stop-button"], button[aria-label*="Stop" i]',
         logged_out='button[data-testid="login-button"], a[href*="auth/login"]',
+        query='[data-message-author-role="user"], [class~="group/user-message"]',   # export only (live DOM 2026-12-05)
     ),
     "gemini": dict(
         url="https://gemini.google.com/app",
         composer='.ql-editor[contenteditable="true"], '
                  '[contenteditable="true"][role="textbox"]',
         reply="model-response message-content",
+        query="user-query-content, .query-text",                         # export only
         code="code-block",
         busy='button[aria-label*="Stop" i]',
         logged_out='a[href*="accounts.google.com/ServiceLogin"], '
@@ -185,6 +188,108 @@ DISMISS = r"""() => {
 }"""
 
 
+# Whole-conversation export (user 2026-12-05, from their Gemini console script):
+# scroll the chat to the top until no older turns load, then every question and
+# answer in page order as markdown. A reply that came in after ask() stopped
+# waiting (slow stream) is still on the page, so the export recovers it.
+EXPORT = r"""async ([qSel, aSel, delay, maxScrolls]) => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const nodes = () => [
+    ...[...document.querySelectorAll(aSel)].map(n => ({role: "answer", node: n})),
+    ...(qSel ? [...document.querySelectorAll(qSel)] : []).map(n => ({role: "question", node: n})),
+  ];
+  // the chat's own scroll box (Gemini: infinite-scroller), else the window
+  const scrollers = () => {
+    const first = nodes()[0]?.node;
+    const out = [];
+    for (let el = first && first.parentElement; el; el = el.parentElement) {
+      const st = getComputedStyle(el);
+      if (el.scrollHeight > el.clientHeight + 50 && /(auto|scroll)/.test(st.overflowY)) out.push(el);
+    }
+    return out.length ? out : [document.scrollingElement || document.body];
+  };
+  let last = "", stable = 0;
+  for (let i = 0; i < maxScrolls && stable < 3; i++) {
+    for (const el of scrollers()) el.scrollTop = 0;
+    window.scrollTo(0, 0);
+    await sleep(delay);
+    const key = nodes().length + ":" + scrollers().map(e => e.scrollHeight).join(",");
+    stable = key === last ? stable + 1 : 0;
+    last = key;
+  }
+
+  function md(root) {
+    const out = [];
+    const walk = (node, depth) => {
+      if (node.nodeType === Node.TEXT_NODE) { out.push(node.nodeValue.replace(/\s+/g, " ")); return; }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName.toUpperCase();
+      const kids = () => node.childNodes.forEach(c => walk(c, depth));
+      const math = node.getAttribute("data-math") ||
+        (node.classList && /katex|math-inline|math-block/.test(node.className) &&
+         node.querySelector("[data-math]")?.getAttribute("data-math"));
+      if (math) { out.push(`$${math}$`); return; }
+      if (["SCRIPT", "STYLE", "BUTTON", "MAT-ICON", "SVG"].includes(tag)) return;
+      if (tag === "BR") { out.push("\n"); return; }
+      if (tag === "HR") { out.push("\n\n---\n\n"); return; }
+      if (/^H[1-6]$/.test(tag)) { out.push("\n\n" + "#".repeat(+tag[1]) + " "); kids(); out.push("\n\n"); return; }
+      if (tag === "PRE") { out.push("\n\n```\n" + node.textContent.replace(/\n+$/, "") + "\n```\n\n"); return; }
+      if (tag === "CODE") { out.push("`" + node.textContent + "`"); return; }
+      if (tag === "B" || tag === "STRONG") { out.push("**"); kids(); out.push("**"); return; }
+      if (tag === "I" || tag === "EM") { out.push("*"); kids(); out.push("*"); return; }
+      if (tag === "A") { out.push("["); kids(); out.push(`](${node.getAttribute("href") || ""})`); return; }
+      if (tag === "BLOCKQUOTE") {
+        const at = out.length; kids();
+        const inner = out.splice(at).join("").trim();
+        out.push("\n\n" + inner.split("\n").map(l => "> " + l).join("\n") + "\n\n"); return;
+      }
+      if (tag === "UL" || tag === "OL") {
+        let i = 1;
+        out.push("\n");
+        for (const li of node.children) {
+          if (li.tagName !== "LI") continue;
+          out.push("\n" + "  ".repeat(depth) + (tag === "OL" ? `${i++}. ` : "- "));
+          const at = out.length;
+          li.childNodes.forEach(c => walk(c, depth + 1));
+          out[at] = (out[at] || "").replace(/^\n+/, "");
+        }
+        out.push("\n"); return;
+      }
+      if (tag === "TABLE") {
+        const rows = [...node.querySelectorAll("tr")].map(tr =>
+          "| " + [...tr.children].map(td => td.innerText.replace(/\s+/g, " ").trim().replace(/\|/g, "\\|")).join(" | ") + " |");
+        if (rows.length) {
+          const n = (rows[0].match(/ \| /g) || []).length + 1;
+          rows.splice(1, 0, "|" + " --- |".repeat(n));
+        }
+        out.push("\n\n" + rows.join("\n") + "\n\n"); return;
+      }
+      if (tag === "P" || tag === "DIV" || tag === "LI") { out.push("\n\n"); kids(); out.push("\n\n"); return; }
+      kids();
+    };
+    walk(root, 0);
+    return out.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  const all = nodes().sort((a, b) =>
+    a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  // a nested match (an answer inside another answer's node) would repeat text
+  const top = all.filter(x => !all.some(y => y !== x && y.node.contains(x.node)));
+  return top.map(x => ({role: x.role, text: md(x.node)})).filter(x => x.text);
+}"""
+
+
+def export_markdown(turns, site="", url=""):
+    """Turns from WebChat.export() as one markdown file: ## Q / ## A1, A2, ..."""
+    parts, n = [f"# {site} conversation export" + (f"\n\n{url}" if url else "")], 0
+    for t in turns:
+        if t["role"] == "question":
+            parts.append(f"## Q\n\n{t['text']}")
+        else:
+            n += 1
+            parts.append(f"## A{n}\n\n{t['text']}")
+    return "\n\n".join(parts) + "\n"
+
 # Login checks ask an ordinary question, never "reply with exactly ..." (user
 # 2026-11-17: robotic test prompts could get the account flagged).
 TEST_QUESTIONS = [
@@ -304,6 +409,17 @@ class WebChat:
             time.sleep(1)
         raise RuntimeError(f"{self.name}: temporary-chat button not found, not sent")
 
+    def export(self, chat=None, delay_ms=700, max_scrolls=400):
+        """Every turn of the chat open on this page (or of `chat`, opened first) as
+        [{"role": "question"|"answer", "text": markdown}], oldest first. Older turns
+        are loaded by scrolling to the top. A site without a `query` selector gives
+        answers only."""
+        if chat:
+            self._open(chat)
+            time.sleep(3)
+        return self.page.evaluate(EXPORT, [self.cfg.get("query", ""), self.cfg["reply"],
+                                           delay_ms, max_scrolls])
+
     def _reply(self, i):
         loc = self.page.locator(self.cfg["reply"])
         if loc.count() <= i:
@@ -383,6 +499,12 @@ class WebChat:
                 self.page.keyboard.press("Escape")
                 box.evaluate("e => { e.scrollIntoView({block: 'center'}); e.focus(); }")
         focus()
+        if box.evaluate("e => (e.value ?? e.innerText ?? '').trim().length") > 0:
+            # ChatGPT keeps an unsent draft in the composer (a run that failed after
+            # typing): it would be sent ahead of this prompt, 2026-12-05
+            self.page.keyboard.press("Control+a")
+            self.page.keyboard.press("Delete")
+            time.sleep(0.5)
         if body:
             self._attach(body)
             focus()
@@ -510,7 +632,7 @@ def chat_url(err):
     return m.group(1) if m else None
 
 
-def ask_session(name, prompts, timeout=900, temporary=False, gap=20, log=None):
+def ask_session(name, prompts, timeout=900, temporary=False, gap=20, log=None, export=None):
     """Send `prompts` one after another into ONE chat on `name` (like clinemin's
     /runbatch: one conversation, not a new chat per message). Returns
     (code, replies, err); replies holds the answers received before a failure.
@@ -527,8 +649,10 @@ def ask_session(name, prompts, timeout=900, temporary=False, gap=20, log=None):
                          text=True, encoding="utf-8", env=env, **cp.popen_group())
     total = timeout * len(prompts) + gap * len(prompts) + 120
     try:
-        out, err = p.communicate(json.dumps({"prompts": prompts, "gap": gap, "timeout": timeout}),
-                                 timeout=total)
+        job = {"prompts": prompts, "gap": gap, "timeout": timeout}
+        if export and name != "deepseek":
+            job["export"] = str(export)
+        out, err = p.communicate(json.dumps(job), timeout=total)
     except subprocess.TimeoutExpired:
         cp.kill_tree(p)
         out, err = p.communicate()
@@ -680,15 +804,29 @@ if __name__ == "__main__":
     if cmd == "session" and name in PROVIDERS:
         # stdin JSON {"prompts": [...], "gap": s, "timeout": s}; one JSON line
         # {"i", "reply"} per answer on stdout as it comes; same exit codes as ask
+        # "export": path -> the whole chat is saved there (.json turns + .md) at the
+        # end, also when a message failed, so a reply that came late is not lost
         job = json.loads(sys.stdin.read())
         try:
             with WebChat(name) as w:
-                for i, pr in enumerate(job["prompts"]):
-                    if i:
-                        time.sleep(job.get("gap", 20))
-                    r = w.ask(pr, timeout_s=job.get("timeout", 600), cont=i > 0)
-                    print(json.dumps({"i": i, "reply": r}, ensure_ascii=False), flush=True)
-                print(f"CHAT: {w.chat_url}", file=sys.stderr)
+                try:
+                    for i, pr in enumerate(job["prompts"]):
+                        if i:
+                            time.sleep(job.get("gap", 20))
+                        r = w.ask(pr, timeout_s=job.get("timeout", 600), cont=i > 0)
+                        print(json.dumps({"i": i, "reply": r}, ensure_ascii=False), flush=True)
+                    print(f"CHAT: {w.chat_url}", file=sys.stderr)
+                finally:
+                    if job.get("export"):
+                        try:
+                            turns = w.export()
+                            out = pathlib.Path(job["export"])
+                            out.parent.mkdir(parents=True, exist_ok=True)
+                            out.write_text(json.dumps(turns, ensure_ascii=False, indent=1), encoding="utf-8")
+                            out.with_suffix(".md").write_text(
+                                export_markdown(turns, name, w.page.url), encoding="utf-8")
+                        except Exception as e:
+                            print(f"export failed: {type(e).__name__}: {e}", file=sys.stderr)
         except NotLoggedIn as e:
             print(e, file=sys.stderr)
             sys.exit(2)
@@ -698,6 +836,22 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"{name}: {type(e).__name__}: {e}", file=sys.stderr)
             sys.exit(1)
+        sys.exit(0)
+    if cmd == "export" and name in PROVIDERS and len(sys.argv) > 3:
+        # web_llm.py export gemini <chat URL> [out.md]: sends nothing
+        try:
+            with WebChat(name) as w:
+                turns = w.export(sys.argv[3])
+                text = export_markdown(turns, name, sys.argv[3])
+        except NotLoggedIn as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
+        if len(sys.argv) > 4:
+            pathlib.Path(sys.argv[4]).write_text(text, encoding="utf-8")
+            print(f"{sum(t['role'] == 'answer' for t in turns)} answers, "
+                  f"{sum(t['role'] == 'question' for t in turns)} questions -> {sys.argv[4]}", file=sys.stderr)
+        else:
+            sys.stdout.write(text)
         sys.exit(0)
     if name not in PROVIDERS or cmd not in ("login", "test", "ask"):
         sys.exit(__doc__)

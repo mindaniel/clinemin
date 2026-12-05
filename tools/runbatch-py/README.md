@@ -17,6 +17,7 @@ python runbatch.py batches/part03 --prompt prompt.txt --sites deepseek,gemini,qw
 | `--sites` | Rotation order, one chat each turn. Default `deepseek,chatgpt,gemini,copilot,qwen,claude,grok,kimi`. |
 | `--per-chat` | Messages per chat before a new chat (default 6). |
 | `--gap` / `--rest` | Seconds between messages in a chat (20) / between chats (30). |
+| `--no-save-chats` | Don't save each chat to `<folder>/chats/` (saved by default). |
 | `--later-pages` | Send only each report's header plus its `--- page N ---` parts and skip reports without them (re-check sets whose first pages had no forecasts). Writes `runbatch_later_pages.jsonl` instead of reply files. |
 
 How it works:
@@ -26,6 +27,9 @@ How it works:
 - **Every reply line is checked:** it must be JSON, carry a `report_id` that was sent, and have a `forecasts` list. A report without a valid line is sent again (up to 3 times).
 - **`<batch>_reply.txt` is written once all of a batch's reports have a valid line,** so `merge_replies.py` works unchanged.
 - **Progress lives in `<folder>/runbatch_state.jsonl`:** stop it any time and run it again to carry on.
+- **Every chat is saved** at the end of its session, also when a message failed, as `<folder>/chats/<time>_<site>.json` (turns) and `.md` (`## Q` / `## A1` ...). The page is scrolled to the top first, so older turns load as well. If a message ran out of time because its reply streamed in slowly, the reply is taken from the saved chat (message i = answer i, since every session starts a new chat). DeepSeek is not saved this way.
+- **Any chat can be exported by hand,** with nothing sent: `python web_llm.py export gemini <chat URL> out.md` (ChatGPT, Gemini; on other sites only the answers).
+- **A leftover draft in the composer** (ChatGPT keeps unsent text) is cleared before typing, so it is not sent along with the prompt.
 - **A site that is logged out is dropped;** one that is rate limited or failing rests 30 minutes.
 
 ## Profiles, ports, browser
