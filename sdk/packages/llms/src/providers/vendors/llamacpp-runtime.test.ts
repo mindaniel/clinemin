@@ -1,5 +1,8 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { estimateLoadPercent } from "./llamacpp-runtime";
+import { describeServerExit, estimateLoadPercent } from "./llamacpp-runtime";
 
 // Lines as llama-server prints them at `-lv 4` (captured from b11853).
 const LOG = [
@@ -22,5 +25,32 @@ describe("estimateLoadPercent", () => {
 			estimateLoadPercent(LOG.slice(0, i + 1).join("\n")),
 		);
 		expect(seen).toEqual([5, 15, 40, 50, 60, 95, 100]);
+	});
+});
+
+describe("describeServerExit", () => {
+	it("names the first error and suggests updating llama.cpp for an unknown architecture", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-exit-"));
+		const logPath = path.join(dir, "server.log");
+		fs.writeFileSync(
+			logPath,
+			[
+				"0.00.481.040 I print_info: file size   = 233.20 GiB (2.68 BPW) ",
+				"0.00.491.547 E llama_model_load: error loading model: unknown model architecture: 'deepseek41'",
+				"0.00.514.376 E srv  llama_server: exiting due to model loading error",
+			].join("\n"),
+		);
+		const msg = describeServerExit(1, logPath, "C:/llama");
+		expect(msg).toContain("code 1");
+		expect(msg).toContain("unknown model architecture: 'deepseek41'");
+		expect(msg).toContain("does not support 'deepseek41'");
+		expect(msg).toContain(path.join("C:/llama", "bin"));
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("still reports the exit when there is no log", () => {
+		expect(describeServerExit(null, undefined, "C:/llama")).toBe(
+			"llama-server exited while loading the model (code ?)",
+		);
 	});
 });

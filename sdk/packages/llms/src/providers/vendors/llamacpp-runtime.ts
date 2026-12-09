@@ -472,11 +472,15 @@ async function waitForHealth(
 	expectHealthy: boolean,
 	onProgress?: ProgressCallback,
 	logPath?: string,
+	hasExited?: () => boolean,
 ): Promise<boolean> {
 	const start = Date.now();
 	let lastMessage = "";
 	while (Date.now() - start < timeoutMs) {
 		if ((await checkHealth(baseURL)) === expectHealthy) return true;
+		// The server we started is gone (e.g. it could not load the model): stop
+		// waiting now instead of showing a frozen load percentage for 10 minutes.
+		if (hasExited?.()) return false;
 		if (expectHealthy && onProgress) {
 			const pct = readLoadPercent(logPath);
 			const secs = Math.round((Date.now() - start) / 1000);
@@ -492,6 +496,35 @@ async function waitForHealth(
 		await new Promise((r) => setTimeout(r, 400));
 	}
 	return false;
+}
+
+/**
+ * Why a llama-server we started exited during load, from the error lines in
+ * its log, with a hint when the cause is a llama.cpp build too old for the model.
+ */
+export function describeServerExit(
+	exitCode: number | null,
+	logPath: string | undefined,
+	installDir: string,
+): string {
+	let log = "";
+	try {
+		if (logPath) log = fs.readFileSync(logPath, "utf-8");
+	} catch {}
+	const errors = log
+		.split(/\r?\n/)
+		.filter((l) => /^[\d.]+\s+E\s/.test(l))
+		.map((l) => l.replace(/^[\d.]+\s+E\s+/, "").trim())
+		.filter(Boolean);
+	const first = errors[0];
+	let message = `llama-server exited while loading the model (code ${exitCode ?? "?"})`;
+	if (first) message += `: ${first}`;
+	const arch = log.match(/unknown model architecture: '([^']+)'/);
+	if (arch) {
+		message += `. This llama.cpp build does not support '${arch[1]}'; update it by deleting ${path.join(installDir, "bin")} (it is downloaded again on the next start) or set LLAMACPP_BINARY_PATH to a newer llama-server.`;
+	}
+	if (logPath) message += ` Full log: ${logPath}`;
+	return message;
 }
 
 function killPid(pid: number): void {
@@ -720,6 +753,13 @@ export async function ensureLlamaCppRunning(
 			windowsHide: true,
 		});
 		if (logFd !== undefined) fs.closeSync(logFd);
+		let exitCode: number | null | undefined;
+		child.on("exit", (code) => {
+			exitCode = code;
+		});
+		child.on("error", () => {
+			exitCode = -1;
+		});
 		child.unref();
 
 		const healthy = await waitForHealth(
@@ -728,7 +768,18 @@ export async function ensureLlamaCppRunning(
 			true,
 			onProgress,
 			logPath,
+			() => exitCode !== undefined,
 		);
+		if (!healthy && exitCode !== undefined) {
+			return {
+				ok: false,
+				alreadyRunning: false,
+				baseURL,
+				binaryPath,
+				modelPath,
+				error: describeServerExit(exitCode, logPath, installDirOf(config)),
+			};
+		}
 		if (!healthy) {
 			return {
 				ok: false,
