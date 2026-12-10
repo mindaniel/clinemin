@@ -12,8 +12,10 @@ import {
 	type AiSdkFormatterPart,
 	captureSdkError,
 	formatMessagesForAiSdk,
+	isWebChatProvider,
 	parseJsonStream,
 	sanitizeSurrogates,
+	toRawChatMessages,
 } from "@cline/shared";
 import { type CallSettings, jsonSchema, NoSuchToolError, streamText } from "ai";
 import { nanoid } from "nanoid";
@@ -1305,9 +1307,37 @@ async function createProviderModule(
 	}
 }
 
+/**
+ * `/runbatch` on a local or API model: when the newest user message carries
+ * the raw-message marker, send a plain chat (the user's prompt, the batches
+ * and the replies) with no system prompt and no tools. Web providers read the
+ * marker themselves, so their requests pass through unchanged.
+ */
+export function toPlainChatRequest(
+	request: GatewayStreamRequest,
+): GatewayStreamRequest {
+	if (isWebChatProvider(request.providerId)) return request;
+	const chat = toRawChatMessages(request.messages);
+	if (!chat) return request;
+	return {
+		...request,
+		systemPrompt: undefined,
+		tools: undefined,
+		messages: chat.map(
+			(m, i): AgentMessage => ({
+				id: `raw_${i}`,
+				role: m.role,
+				content: [{ type: "text", text: m.text }],
+				createdAt: 0,
+			}),
+		),
+	};
+}
+
 function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 	return async (config) => ({
-		async *stream(request, context) {
+		async *stream(incoming, context) {
+			const request = toPlainChatRequest(incoming);
 			const log = context.logger;
 			let stream: AiSdkStreamResult | undefined;
 			const capturedError: { current: string | undefined } = {

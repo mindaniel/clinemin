@@ -16,9 +16,10 @@ import type { ChatEntry, WebSessionStatus } from "../types";
  * `/runbatch`: send the prompt as the first message, then each batch file as
  * its own message, and save each batch's reply next to the batch file.
  *
- * With a web provider every message carries `RAW_WEB_MESSAGE_MARKER`, so the
- * chat receives exactly the prompt or batch text: no system prompt, no tool
- * contract, no history labels.
+ * Every message carries `RAW_WEB_MESSAGE_MARKER`, so the model receives
+ * exactly the prompt and batch text: no system prompt, no tool contract, no
+ * history labels. A web chat gets each message alone; a local or API model
+ * gets the plain conversation so far (see `toPlainChatRequest`).
  *
  * While batch mode is on, what the user submits fills the two panes instead
  * of going to the model: file paths (typed, pasted or dragged in, quoted or
@@ -449,17 +450,19 @@ export function replyPathFor(batchPath: string): string {
 }
 
 /**
- * The message as sent: verbatim-marked for web providers, plain otherwise.
- * `chatTag` (on a chat's first message) makes the web provider open a new chat
- * even though the prompt text is the same as last time.
- */
-/**
  * What a local or API model is told when it calls ask_question during a run:
  * the batches arrive as the next messages, so it should answer, not ask.
  */
 export const BATCH_AUTO_ANSWER =
 	"No questions during this batch run; nobody is there to answer. The batches arrive as the next messages. Reply to each one exactly as the first message asks, with no questions.";
 
+/**
+ * The message as sent. Marked (`verbatim`, always true in a run) it reaches
+ * the model as written: a web chat gets just this text, and a local or API
+ * model a plain chat with no system prompt and no tools (`toPlainChatRequest`).
+ * `chatTag` (on a chat's first message) makes the web provider open a new chat
+ * even though the prompt text is the same as last time.
+ */
 export function batchMessage(
 	text: string,
 	verbatim: boolean,
@@ -980,9 +983,7 @@ export function useBatchRunner(input: {
 					session.appendEntry(promptMarker);
 					log(`prompt sent (new chat) on profile ${activeProfile()}`);
 					const ackBefore = statusRef.current;
-					await first(
-						batchMessage(p.text, input.verbatim, Date.now().toString(36)),
-					);
+					await first(batchMessage(p.text, true, Date.now().toString(36)));
 					if (abortRef.current) {
 						escStoppedRef.current = true;
 						note(
@@ -1053,7 +1054,7 @@ export function useBatchRunner(input: {
 				log(`batch ${item.path} on profile ${activeProfile()}`);
 				const before = statusRef.current;
 				try {
-					await runTurn(batchMessage(content, input.verbatim));
+					await runTurn(batchMessage(content, true));
 					inChatRef.current++;
 				} catch (e) {
 					update(item.path, { status: "error", detail: String(e) });

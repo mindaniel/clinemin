@@ -52,3 +52,39 @@ export function extractRawWebMessage(prompt: PromptLike): string | undefined {
 	}
 	return undefined;
 }
+
+/** The text of a marked user message as the user wrote it, else undefined. */
+function rawBody(text: string): string | undefined {
+	const at = text.indexOf(RAW_WEB_MESSAGE_MARKER);
+	if (at < 0) return undefined;
+	let body = text.slice(at + RAW_WEB_MESSAGE_MARKER.length).replace(TAG, "");
+	const close = body.lastIndexOf("</user_input>");
+	if (close >= 0) body = body.slice(0, close);
+	return body.trim();
+}
+
+/**
+ * `/runbatch` on a local or API model: the conversation as a plain chat, so
+ * the model sees only the user's prompt, the batches and its own replies.
+ * Marked user messages are reduced to what the user wrote, assistant
+ * messages to their text, and tool calls, tool results and empty turns are
+ * dropped. Adjacent turns of the same role are joined, since chat templates
+ * expect user and assistant to alternate. The caller also drops the system
+ * prompt and the tools. Undefined when the newest user message is not marked.
+ */
+export function toRawChatMessages<M extends { role: string; content: unknown }>(
+	messages: ReadonlyArray<M>,
+): Array<{ role: "user" | "assistant"; text: string }> | undefined {
+	if (extractRawWebMessage(messages) === undefined) return undefined;
+	const out: Array<{ role: "user" | "assistant"; text: string }> = [];
+	for (const m of messages) {
+		if (m.role !== "user" && m.role !== "assistant") continue;
+		const full = partText(m.content);
+		const text = (m.role === "user" ? (rawBody(full) ?? full) : full).trim();
+		if (!text) continue;
+		const last = out[out.length - 1];
+		if (last && last.role === m.role) last.text += `\n\n${text}`;
+		else out.push({ role: m.role, text });
+	}
+	return out;
+}

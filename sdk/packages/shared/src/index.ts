@@ -324,6 +324,7 @@ export {
 export {
 	extractRawWebMessage,
 	RAW_WEB_MESSAGE_MARKER,
+	toRawChatMessages,
 } from "./prompt/raw-web-message";
 export {
 	POWERSHELL_EDIT_MARKER,
