@@ -453,6 +453,13 @@ export function replyPathFor(batchPath: string): string {
  * `chatTag` (on a chat's first message) makes the web provider open a new chat
  * even though the prompt text is the same as last time.
  */
+/**
+ * What a local or API model is told when it calls ask_question during a run:
+ * the batches arrive as the next messages, so it should answer, not ask.
+ */
+export const BATCH_AUTO_ANSWER =
+	"No questions during this batch run; nobody is there to answer. The batches arrive as the next messages. Reply to each one exactly as the first message asks, with no questions.";
+
 export function batchMessage(
 	text: string,
 	verbatim: boolean,

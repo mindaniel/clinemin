@@ -57,6 +57,7 @@ import { useAgentEventHandlers } from "./hooks/use-agent-events";
 import { useAutocomplete } from "./hooks/use-autocomplete";
 import { useBackgroundRuns } from "./hooks/use-background-runs";
 import {
+	BATCH_AUTO_ANSWER,
 	type BatchRunner,
 	useBatchRunner,
 	webChatFreshTokens,
@@ -906,9 +907,24 @@ function App(props: TuiProps) {
 	removeLocalCommandInvocationRef.current = (invocation) => {
 		promptInput.removeLocalCommandInvocation(invocation);
 	};
+	// A local or API model in /runbatch still has the agent's tools, so it can
+	// call ask_question ("send me the first batch") and stall the run on a
+	// dialog nobody is watching. While a run is going, answer it for the model.
+	const setAskQuestionProp = props.setAskQuestion;
+	const batchAwareSetAskQuestion = useCallback<TuiProps["setAskQuestion"]>(
+		(fn) => {
+			if (!fn) return setAskQuestionProp(null);
+			setAskQuestionProp((question, options) =>
+				batchRunnerRef.current?.running
+					? Promise.resolve(BATCH_AUTO_ANSWER)
+					: fn(question, options),
+			);
+		},
+		[setAskQuestionProp],
+	);
 	const runtimeBridge = useRuntimeDialogBridge({
 		setToolApprover: props.setToolApprover,
-		setAskQuestion: props.setAskQuestion,
+		setAskQuestion: batchAwareSetAskQuestion,
 		setModeChangeNotifier: props.setModeChangeNotifier,
 		setUiMode: session.setUiMode,
 		refocusTextarea: promptInput.refocusTextarea,
