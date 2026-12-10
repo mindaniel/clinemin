@@ -39,8 +39,8 @@ import type { ChatEntry, WebSessionStatus } from "../types";
  * conversation every turn, but caches the part it has already read, so each
  * batch costs about its own text; that chat only grows. Once it fills
  * `AUTO_FRESH_CONTEXT_RATIO` of the model's input budget, the next batch opens
- * a new chat with the prompt instead, before compaction (about 81%) would
- * summarise the prompt away.
+ * a new chat with the prompt instead. Compaction never runs on these marked
+ * messages, so the prompt is not summarised away first.
  *
  * Profile rotation (`/runbatch profiles a,b,c`): each profile is a different
  * web login. After every turn the provider's usage readout (Claude Web: the
@@ -56,7 +56,7 @@ import type { ChatEntry, WebSessionStatus } from "../types";
  */
 
 /** Share of the model's input budget at which auto mode opens a new chat. */
-export const AUTO_FRESH_CONTEXT_RATIO = 0.6;
+export const AUTO_FRESH_CONTEXT_RATIO = 0.9;
 
 /**
  * Input tokens at which a web chat is renewed, by provider. A web chat keeps
