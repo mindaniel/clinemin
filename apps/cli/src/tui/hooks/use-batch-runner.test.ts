@@ -9,8 +9,10 @@ import {
 	byFileName,
 	earliestFree,
 	errorsAfter,
+	estimateTokens,
 	failedUntil,
 	isChatEndedError,
+	isContextOverflowError,
 	isLimitNotice,
 	isPageFailureError,
 	PAGE_FAILURE_PAUSE_MS,
@@ -332,6 +334,21 @@ describe("a web chat that grew too long", () => {
 		expect(isChatEndedError(errors)).toBe(true);
 		expect(isLimitNotice(errors)).toBe(false);
 		expect(isChatEndedError("Model returned empty response")).toBe(false);
+	});
+
+	it("reads a full context window as out of context", () => {
+		for (const text of [
+			"request (133844 tokens) exceeds the available context size (131072 tokens), try increasing it",
+			"Model reached the maximum output token limit before completing the turn",
+		]) {
+			expect(isContextOverflowError(text)).toBe(true);
+		}
+		expect(isContextOverflowError("Model returned empty response")).toBe(false);
+	});
+
+	it("estimates about 3 characters a token", () => {
+		expect(estimateTokens("")).toBe(0);
+		expect(estimateTokens("abcdefg")).toBe(3);
 	});
 
 	it("reads a frozen page or capture failure as a page failure, not a spent account", () => {

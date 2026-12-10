@@ -82,6 +82,23 @@ export function isChatEndedError(text: string): boolean {
 }
 
 /**
+ * A turn that ran out of context: the request did not fit the model's window
+ * (llama-server: "request (133844 tokens) exceeds the available context size"),
+ * or the reply was cut off when the window filled ("maximum output token
+ * limit"). The chat is full, not the account: new chat, same batch.
+ */
+export function isContextOverflowError(text: string): boolean {
+	return /exceeds the (available )?context size|maximum output token limit|context[_ ]length[_ ]exceeded|maximum context length|prompt is too long/i.test(
+		text,
+	);
+}
+
+/** Rough token count of `text` (about 3 characters a token, on the high side). */
+export function estimateTokens(text: string): number {
+	return Math.ceil(text.length / 3);
+}
+
+/**
  * A turn that failed in the browser (a frozen page, a capture timeout, the
  * site's connection error) rather than on the account. The profile is not
  * spent, and the provider restarts a frozen browser, so the batch is tried
@@ -940,15 +957,28 @@ export function useBatchRunner(input: {
 				if (!item || stopRef.current) break;
 				if (!(await ensureProfile())) break;
 				if (stopRef.current) break;
+				let content: string;
+				try {
+					content = await readFile(item.path, "utf8");
+				} catch (e) {
+					update(item.path, { status: "error", detail: String(e) });
+					continue;
+				}
 				const every = freshEveryRef.current;
 				const { used, max } = contextRef.current;
+				// The next turn adds this batch and a reply about the size of the
+				// last one; a chat that would not hold them starts over first.
+				const projected =
+					used +
+					estimateTokens(content) +
+					estimateTokens(lastReplyRef.current ?? content);
 				const contextFull =
 					autoRef.current &&
 					!input.verbatim &&
 					inChatRef.current > 0 &&
 					typeof max === "number" &&
 					max > 0 &&
-					used >= max * AUTO_FRESH_CONTEXT_RATIO;
+					(used >= max * AUTO_FRESH_CONTEXT_RATIO || projected >= max);
 				const webCap = input.webChatTokenLimit;
 				const webChatFull =
 					input.verbatim &&
@@ -1038,13 +1068,6 @@ export function useBatchRunner(input: {
 				const runTurn = input.runTurnRef.current;
 				if (!runTurn) break;
 				update(item.path, { status: "running" });
-				let content: string;
-				try {
-					content = await readFile(item.path, "utf8");
-				} catch (e) {
-					update(item.path, { status: "error", detail: String(e) });
-					continue;
-				}
 				const name = path.basename(item.path);
 				const marker: ChatEntry = {
 					kind: "status",
@@ -1075,9 +1098,32 @@ export function useBatchRunner(input: {
 					);
 					break;
 				}
-				const turnErrors = !reply
-					? errorsAfter(entriesRef.current, marker)
-					: "";
+				const allErrors = errorsAfter(entriesRef.current, marker);
+				const turnErrors = !reply ? allErrors : "";
+				if (isContextOverflowError(allErrors)) {
+					// The chat ran out of context: the request did not fit, or the
+					// reply was cut off. A part reply is not saved.
+					update(item.path, { status: "pending" });
+					promptSentRef.current = null;
+					const first = allErrors
+						.split("\n")
+						.find((l) => isContextOverflowError(l))
+						?.slice(0, 160);
+					if (endedRetryRef.current !== item.path || inChatRef.current > 1) {
+						endedRetryRef.current = item.path;
+						log(
+							`batch ${name}: out of context (${first}); retrying in a new chat`,
+						);
+						note(
+							`/runbatch: ${name} ran out of context (${first}); new chat with the prompt, same batch.`,
+						);
+						continue;
+					}
+					note(
+						`/runbatch: stopped, ${name} ran out of context even in a new chat (${first}). The prompt and batch are too big for the model's context; it is still pending.`,
+					);
+					break;
+				}
 				if (
 					!reply &&
 					endedRetryRef.current !== item.path &&
