@@ -394,6 +394,83 @@ describe("bridge", () => {
 	});
 });
 
+describe("cline commands from the phone", () => {
+	function bridgeWith(runs: Array<{ text: string; cwd: string }>, ok = true) {
+		const github = new GitHub("bot", fake.repo, fake.url);
+		return new Bridge(
+			{
+				repo: fake.repo,
+				token: "bot",
+				allowedUsers: ["you"],
+				cwd: home,
+				autoApproveTools: true,
+				pollSeconds: 3,
+				apiBase: fake.url,
+			},
+			{
+				github,
+				hub: hub as unknown as BridgeHub,
+				push: new Push(github, undefined),
+				sessionsDir: join(home, "sessions"),
+				runCli: (text, cwd) => {
+					runs.push({ text, cwd });
+					return ok
+						? {
+								ok: true,
+								message: "Runbatch started in a new terminal on the PC.",
+							}
+						: { ok: false, message: "Batch folder not found: D:\\x" };
+				},
+			},
+		);
+	}
+
+	test("a cline --runbatch comment runs on the server, not in the model", async () => {
+		const runs: Array<{ text: string; cwd: string }> = [];
+		const b = bridgeWith(runs);
+		await b.start();
+		await you.write("POST", `/repos/${fake.repo}/issues`, {
+			title: "batches",
+			body: "hi",
+		});
+		await b.tick();
+		await b.idle();
+		await you.addComment(1, 'cline --runbatch "D:\\b" --batch-prompt p.txt');
+		await b.tick();
+		await sleep(50);
+		expect(runs).toEqual([
+			{ text: 'cline --runbatch "D:\\b" --batch-prompt p.txt', cwd: "/work" },
+		]);
+		expect(hub.sessions.get("s1")).toEqual(["hi"]);
+		const notice = bodies().at(-1);
+		expect(notice?.marker).toEqual({ kind: "notice" });
+		expect(notice?.body).toContain("Runbatch started");
+	});
+
+	test("a new chat that is a cline command reports why it did not start", async () => {
+		const runs: Array<{ text: string; cwd: string }> = [];
+		const b = bridgeWith(runs, false);
+		await b.start();
+		await you.write("POST", `/repos/${fake.repo}/issues`, {
+			title: "run",
+			body: "Cline \u2014runbatch D:\\x \u2014batch-prompt p.txt",
+		});
+		await b.tick();
+		await sleep(50);
+		expect(runs).toHaveLength(1);
+		expect(hub.sessions.size).toBe(0);
+		expect(bodies().at(-1)?.body).toContain("Not started.");
+	});
+
+	test("a prompt that only starts with the word cline still goes to the model", () => {
+		expect(parseCommand("cline is great, explain batches")).toBeUndefined();
+		expect(parseCommand("cline --runbatch x")).toEqual({
+			name: "cline",
+			text: "cline --runbatch x",
+		});
+	});
+});
+
 describe("protocol", () => {
 	test("markers round-trip and commands parse", () => {
 		const body = withMarker({ kind: "reply", state: "done" }, "hi");

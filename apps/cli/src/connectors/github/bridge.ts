@@ -3,6 +3,10 @@
  * comments into turns on minh sessions, and write the replies back.
  */
 
+import {
+	type RemoteCommandResult,
+	runRemoteClineCommand,
+} from "../../commands/remote-command";
 import { type BridgeConfig, readJson, statePath, writeJson } from "./config";
 import { sessionDataDir } from "./folders";
 import {
@@ -110,6 +114,23 @@ const MIRROR_BACKFILL_CHATS = 15;
 /** Messages copied into a new issue; earlier ones stay in the terminal. */
 const MIRROR_BACKFILL_ENTRIES = 6;
 
+/** Runs a `cline ...` line sent from the phone, in the chat's folder. */
+export type RunClineCommand = (
+	text: string,
+	cwd: string,
+) => RemoteCommandResult | Promise<RemoteCommandResult>;
+
+/** Env for a cline started from the bridge: without the marks of a connector child. */
+function terminalEnv(): NodeJS.ProcessEnv {
+	const env = { ...process.env };
+	delete env.CLINE_CONNECTOR_DETACHED_CHILD;
+	delete env.CLINE_GITHUB_CONNECT_CHILD;
+	return env;
+}
+
+const defaultRunCli: RunClineCommand = (text, cwd) =>
+	runRemoteClineCommand(text, { cwd, env: terminalEnv() });
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class Bridge {
@@ -123,6 +144,7 @@ export class Bridge {
 	private stopped = false;
 
 	private readonly sessionsDir: string;
+	private readonly runCli: RunClineCommand;
 
 	constructor(
 		private readonly config: BridgeConfig,
@@ -131,9 +153,11 @@ export class Bridge {
 			hub?: BridgeHub;
 			push?: Push;
 			sessionsDir?: string;
+			runCli?: RunClineCommand;
 		},
 	) {
 		this.sessionsDir = deps?.sessionsDir ?? sessionDataDir();
+		this.runCli = deps?.runCli ?? defaultRunCli;
 		this.github =
 			deps?.github ?? new GitHub(config.token, config.repo, config.apiBase);
 		this.hub = deps?.hub ?? new Hub(config);
@@ -408,6 +432,11 @@ export class Bridge {
 			title: issue.title,
 			...(options ? { options } : {}),
 		};
+		const command = parseCommand(text);
+		if (command?.name === "cline") {
+			this.startCommand(issue.number, command);
+			return;
+		}
 		this.enqueue(issue.number, text);
 	}
 
@@ -427,12 +456,7 @@ export class Bridge {
 		}
 		const command = parseCommand(comment.body);
 		if (command) {
-			void this.runCommand(issue, command).catch((error) =>
-				console.warn(
-					`issue #${issue}: ${command.name} failed:`,
-					(error as Error).message,
-				),
-			);
+			this.startCommand(issue, command);
 			return;
 		}
 		this.enqueue(issue, comment.body);
@@ -632,10 +656,54 @@ export class Bridge {
 		await this.hub.release(sessionId);
 	}
 
+	private startCommand(
+		issue: number,
+		command: NonNullable<ReturnType<typeof parseCommand>>,
+	): void {
+		void this.runCommand(issue, command).catch((error) =>
+			console.warn(
+				`issue #${issue}: ${command.name} failed:`,
+				(error as Error).message,
+			),
+		);
+	}
+
+	/** `cline --runbatch ...` from the phone: start it on this machine and say how it went. */
+	private async runClineLine(issue: number, text: string): Promise<void> {
+		const chat = this.state.chats[issue];
+		let cwd = this.config.cwd;
+		try {
+			cwd = this.hub.resolve(chat?.options).cwd;
+		} catch {
+			// The chat's folder is gone: relative paths are read from the default one.
+		}
+		let result: RemoteCommandResult;
+		try {
+			result = await this.runCli(text, cwd);
+		} catch (error) {
+			result = { ok: false, message: (error as Error).message };
+		}
+		const body = result.ok
+			? result.message
+			: `**Not started.** ${result.message}`;
+		await this.github.addComment(issue, withMarker({ kind: "notice" }, body));
+		await this.notify(
+			issue,
+			chat?.title,
+			result.ok
+				? "Runbatch started."
+				: `Runbatch not started: ${result.message}`,
+		);
+	}
+
 	private async runCommand(
 		issue: number,
 		command: NonNullable<ReturnType<typeof parseCommand>>,
 	): Promise<void> {
+		if (command.name === "cline") {
+			await this.runClineLine(issue, command.text);
+			return;
+		}
 		if (command.name === "stop") {
 			const sessionId = this.state.chats[issue]?.sessionId;
 			if (sessionId && this.active.has(sessionId))

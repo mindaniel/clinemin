@@ -143,6 +143,8 @@ cline --runbatch "D:\path\to\batches" --batch-prompt "D:\path\to\prompt.txt" \
 
 Replies are saved next to each batch as `<name>_reply.txt`. The log is in `~/.cline/data/logs/runbatch.log`. A bad option prints an error and exits with code 1. The run needs a terminal, because it runs in the TUI.
 
+**From the phone:** send the same line as a message in the phone app (`/setupweb`), starting with `cline --runbatch`. The bridge checks it with the same rules, opens the run in a new terminal on the PC, and replies with what it started or why it did not. Relative paths are read from the chat's folder. Only `--runbatch` and its options, `-P` and `-m` are accepted from the phone. Phone autocorrect is undone: a leading `—` counts as `--`, and curly quotes count as straight ones.
+
 ## Other providers
 
 Anthropic, OpenAI, Gemini, Bedrock, Vertex, OpenRouter, Ollama, LM Studio, and any OpenAI-compatible endpoint all still work — pick from the same provider list.

@@ -37,10 +37,19 @@ export type OpenTerminalResult =
 	| { ok: true }
 	| { ok: false; error: string; command: string };
 
+export interface OpenTerminalOptions {
+	/** Folder the new terminal starts in (default: this process's). */
+	cwd?: string;
+	/** Environment for the new process (default: this process's). */
+	env?: NodeJS.ProcessEnv;
+}
+
 export function openInNewTerminal(
 	title: string,
 	args: string[],
+	options: OpenTerminalOptions = {},
 ): OpenTerminalResult {
+	const cwd = options.cwd ?? process.cwd();
 	const [command, ...rest] = clineCommandLine(args);
 	const commandLine = formatCommandLine(clineCommandLine(args));
 	if (!command) {
@@ -62,21 +71,12 @@ export function openInNewTerminal(
 			? // `-w 0`: a tab in the current Windows Terminal window.
 				spawn(
 					"wt",
-					[
-						"-w",
-						"0",
-						"nt",
-						"--title",
-						title,
-						"-d",
-						process.cwd(),
-						command,
-						...rest,
-					],
-					{ detached: true, stdio: "ignore" },
+					["-w", "0", "nt", "--title", title, "-d", cwd, command, ...rest],
+					{ detached: true, stdio: "ignore", env: options.env },
 				)
 			: spawn("cmd.exe", ["/c", "start", title, command, ...rest], {
-					cwd: process.cwd(),
+					cwd,
+					env: options.env,
 					detached: true,
 					stdio: "ignore",
 				});

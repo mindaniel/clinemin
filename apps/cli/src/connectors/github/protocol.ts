@@ -103,11 +103,16 @@ export function stripOptions(body: string): string {
 
 export type Command =
 	| { name: "stop" }
-	| { name: "approve" | "deny"; approvalId: string; reason?: string };
+	| { name: "approve" | "deny"; approvalId: string; reason?: string }
+	/** A `cline ...` command line, run on the server instead of sent as a prompt. */
+	| { name: "cline"; text: string };
 
 export function parseCommand(text: string): Command | undefined {
 	const trimmed = text.trim();
 	if (/^\/stop$/i.test(trimmed)) return { name: "stop" };
+	// `cline --runbatch ...`: a command line always starts with an option, so a
+	// prompt that merely begins with the word "cline" still goes to the model.
+	if (/^cline\s+[-–—]/i.test(trimmed)) return { name: "cline", text: trimmed };
 	const match = /^\/(approve|deny)\s+(\S+)(?:\s+([\s\S]+))?$/i.exec(trimmed);
 	if (!match) return undefined;
 	return {
