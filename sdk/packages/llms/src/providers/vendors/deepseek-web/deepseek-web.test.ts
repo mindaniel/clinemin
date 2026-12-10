@@ -339,6 +339,43 @@ describe("deepseek-web messagesToPrompt", () => {
 		expect(prompt).not.toContain('"success"');
 	});
 
+	it("keeps a failed command's output, not just the exit line", () => {
+		const output =
+			"[Command exited with code 1]\n\n[stderr]\nAt line:1 char:282\nVariable reference is not valid.";
+		const prompt = messagesToPrompt([
+			{ role: "user", content: [{ type: "text", text: "go" }] },
+			{
+				role: "tool",
+				content: [
+					{
+						type: "tool-result",
+						toolCallId: "call_1",
+						toolName: "run_commands",
+						output: {
+							type: "json",
+							value: [
+								{
+									query: "x",
+									result: output,
+									error: "Command exited with code 1",
+									success: false,
+								},
+								{
+									query: "y",
+									result: "partial",
+									error: "Command timed out",
+									success: false,
+								},
+							] as never,
+						},
+					},
+				],
+			},
+		]);
+		expect(prompt).toContain(`Error:\n${output}`);
+		expect(prompt).toContain("Error: Command timed out\npartial");
+	});
+
 	it("passes a file read through character for character, so an edit can match it", () => {
 		const source = [
 			'const s = "a\\\\b";\t// tab, quote, backslash',

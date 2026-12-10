@@ -254,6 +254,25 @@ function operationOutput(result: unknown): string {
 }
 
 /**
+ * A failed operation: the error line plus whatever the command printed. A
+ * failed command keeps its stdout and stderr in `result` and only the short
+ * "Command exited with code N" in `error`, so dropping `result` hides why it
+ * failed.
+ */
+function formatFailure(
+	error: string | undefined,
+	output: string,
+	cap: (output: string) => string,
+): string {
+	const message = error?.trim() || "failed";
+	const body = output.trim();
+	if (!body) return `Error: ${message}`;
+	// Command output already opens with "[Command exited with code N]".
+	if (body.includes(message)) return `Error:\n${cap(body)}`;
+	return `Error: ${message}\n${cap(body)}`;
+}
+
+/**
  * Render one tool round the way a person would paste it: the output itself,
  * not the escaped JSON envelope, and not the tool's input, which the model
  * wrote and already has. A file read keeps its path so several files stay
@@ -292,7 +311,7 @@ export function formatToolResult(
 		.map((op) => {
 			const output = op.success
 				? cap(operationOutput(op.result))
-				: `Error: ${op.error ?? (operationOutput(op.result) || "failed")}`;
+				: formatFailure(op.error, operationOutput(op.result), cap);
 			if (PATH_TOOLS.has(toolName)) {
 				// editor queries are `<operation>:<path>`.
 				const path =
