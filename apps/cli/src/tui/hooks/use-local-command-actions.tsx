@@ -1528,7 +1528,11 @@ export function useLocalCommandActions(input: {
 	 * paused /runbatch survives.
 	 */
 	const restartHub = useCallback(async (): Promise<boolean> => {
-		if (session.isRunning) {
+		// After Esc the turn can stay "running" when a stuck command never
+		// returns. Restarting the hub ends that turn, so go ahead once Esc has
+		// been pressed and clear the running state afterwards.
+		const stuckTurn = session.isRunning;
+		if (stuckTurn && !session.abortRequested) {
 			session.appendEntry({
 				kind: "error",
 				text: "/restart: a turn is running. Press Esc first, then /restart.",
@@ -1548,6 +1552,10 @@ export function useLocalCommandActions(input: {
 				return true;
 			}
 			await ensureCliHubServer(process.cwd());
+			if (stuckTurn) {
+				session.setIsRunning(false);
+				session.setIsStreaming(false);
+			}
 			session.appendEntry({
 				kind: "status",
 				text: "/restart: hub restarted. Type go to carry on a paused /runbatch.",
