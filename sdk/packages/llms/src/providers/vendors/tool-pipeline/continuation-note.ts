@@ -38,13 +38,14 @@ import { processGlobal } from "./process-global";
 
 /** Note used when a project has not customised one. */
 export const DEFAULT_CONTINUATION_NOTE =
-	"send command to continue, or say 'finish' when done. Slow command: add -timeout 10m to the fence. Long job: add -echo and end your turn; don't poll.";
+	"send command to continue, or say 'finish' when done.";
 
 /**
  * Earlier defaults. Still recognised so transcripts written before the default
  * changed keep being trimmed (see the note on resumed sessions above).
  */
 const LEGACY_CONTINUATION_NOTES: ReadonlySet<string> = new Set([
+	"send command to continue, or say 'finish' when done. Slow command: add -timeout 10m to the fence. Long job: add -echo and end your turn; don't poll.",
 	"Use tool to continue, or say 'finish' when done. Slow command: add -timeout 10m to the fence. Long job: add -echo and end your turn; don't poll.",
 	"Use tool to continue the task or if finish, then tell 'finish'.",
 	"Use tool to continue the task or if finish, then tell 'finish'. Slow shell command: add -timeout 10m after the fence language; long-running (server, watcher): add -echo.",

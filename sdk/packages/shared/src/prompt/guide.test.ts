@@ -9,6 +9,7 @@ import {
 import {
 	SIMPLE_WEB_POWERSHELL_EDIT_PROMPT,
 	SIMPLE_WEB_SYSTEM_PROMPT,
+	webPromptRules,
 	withWebPromptFolder,
 } from "./simple-web";
 
@@ -77,11 +78,24 @@ describe("detectGuideAiStyle", () => {
 	});
 });
 
+describe("withWebPromptFolder", () => {
+	it("fills a varied opener with the folder, or without one", () => {
+		const a = withWebPromptFolder(SIMPLE_WEB_SYSTEM_PROMPT, "C:\\proj", 0);
+		const b = withWebPromptFolder(SIMPLE_WEB_SYSTEM_PROMPT, "C:\\proj", 1);
+		expect(a).not.toBe(b);
+		expect(a).toContain("C:\\proj");
+		expect(
+			withWebPromptFolder(SIMPLE_WEB_SYSTEM_PROMPT, undefined, 0),
+		).not.toContain("{folder}");
+		expect(a).toContain(webPromptRules(SIMPLE_WEB_SYSTEM_PROMPT));
+	});
+});
+
 describe("buildGuideAiReminder", () => {
 	it("restates the PowerShell and patch rules verbatim", () => {
 		const reminder = buildGuideAiReminder({ style: "patch" });
-		expect(reminder).toContain(withWebPromptFolder(SIMPLE_WEB_SYSTEM_PROMPT));
-		expect(reminder).not.toContain("{{CWD}}");
+		expect(reminder).toContain(webPromptRules(SIMPLE_WEB_SYSTEM_PROMPT));
+		expect(reminder).not.toContain("{{OPENER}}");
 		expect(reminder).not.toContain("<tool>");
 	});
 
@@ -92,7 +106,7 @@ describe("buildGuideAiReminder", () => {
 			systemPrompt: SIMPLE_WEB_POWERSHELL_EDIT_PROMPT,
 		});
 		expect(reminder).toContain(
-			withWebPromptFolder(SIMPLE_WEB_POWERSHELL_EDIT_PROMPT),
+			webPromptRules(SIMPLE_WEB_POWERSHELL_EDIT_PROMPT),
 		);
 		expect(reminder).not.toContain("*** Begin Patch");
 	});

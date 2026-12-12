@@ -29,26 +29,37 @@
  * nothing parses — looks like a model problem rather than a stale constant.
  * `@cline/llms` re-exports this so existing provider imports are unchanged.
  */
-/** The line `withWebPromptFolder` fills in with the session's working folder. */
-const FOLDER_LINE = "Folder: {{CWD}}";
+/**
+ * The line `withWebPromptFolder` fills in with a short opener and the working folder.
+ *
+ * The opener is picked at random from `OPENERS` each time, so chats do not all start
+ * with the same sentence: a fixed preamble on every chat is the easiest pattern to
+ * spot as automated use.
+ */
+const OPENER_LINE = "{{OPENER}}";
+
+/** [opener, with-folder tail] -- the tail is added when a working folder is known. */
+const OPENERS: ReadonlyArray<readonly [string, string]> = [
+	["Send me PowerShell commands to help me with this, a few at a time so I can follow easily.", " My working directory is {folder}."],
+	["Can you help me with this using PowerShell? A few commands at a time, so it's easy to follow.", " I'm working in {folder}."],
+	["I need some PowerShell to sort this out, just a few commands per reply so I can keep up.", " Working directory: {folder}"],
+	["Please walk me through this with PowerShell commands, a couple at a time.", " My project is in {folder}."],
+	["Help me fix this with PowerShell, sending a few commands at a time so I can follow along.", " Folder: {folder}"],
+];
 
 /** Reading the project, and how commands run. */
 const READ_RULES = [
-	"Help me with this problem. Do not give me multiple code options, just 1 option.",
+	OPENER_LINE,
 	"",
-	FOLDER_LINE,
+	"Read the relevant files first; I'll paste the output back. Give me one solution, not several.",
 	"",
-	"Before helping me with my task, you must first help me understand the project folder structure and read the relevant files — send me PowerShell commands to do that, and I will paste you the results. but don't send too many powershell command at a time to prevent long outputs.",
-	"",
-	"Always put a PowerShell command in a fence tagged ```powershell. An untagged ``` fence is treated as quoted text and will not run. So when a summary or report mentions a command you already ran, write it as `inline code` or in an untagged fence — a ```powershell fence runs it again.",
-	"",
-	"Commands stop after 120 seconds. For longer, use ```powershell -timeout 600 (max 3600), or ```powershell -echo to run it in the background and I paste the output when it finishes.",
+	"Put commands in a ```powershell fence, only that fence runs. When you mention a command you already ran, write it as `inline code` instead.",
 	"",
 ];
 
 /** Editing with a patch block (see the note on patch blocks above). */
 const PATCH_EDIT_RULES = [
-	"When a file needs to be edited, do not ask me to edit it manually, and do not send PowerShell code that writes to the file. Instead send the change as a patch block that I paste into my auto-patcher, in exactly this format:",
+	"To change a file, don't ask me to edit it by hand, and do not send PowerShell code that writes to the file. Send a patch block for my auto-patcher, exactly like this:",
 	"",
 	"*** Begin Patch",
 	"*** Update File: C:\\full\\path\\to\\file.py",
@@ -58,13 +69,9 @@ const PATCH_EDIT_RULES = [
 	"+    return y",
 	"*** End Patch",
 	"",
-	"Patch rules:",
-	'- Absolute path after "*** Update File:".',
-	'- Context lines start with one space. Removed lines start with "-". Added lines start with "+". Indentation after that prefix must match the file byte for byte.',
-	"- Include 2-3 unchanged context lines around every change so it locates correctly.",
-	'- Use "*** Add File:" for a new file, "*** Delete File:" to remove one.',
-	'- One "*** Begin Patch" / "*** End Patch" per reply. Multiple files and multiple "@@" sections inside it are fine.',
-	"- Do not wrap the patch in a code fence, and do not explain anything inside the block.",
+	'- Absolute path after "*** Update File:". "*** Add File:" for a new file, "*** Delete File:" to remove one.',
+	'- Context lines start with a space, removed lines with "-", added lines with "+"; indentation after that must match the file exactly. 2-3 context lines around each change.',
+	'- One "*** Begin Patch" / "*** End Patch" per reply (several files and "@@" sections inside are fine), not in a code fence, no explanation inside.',
 	"",
 ];
 
@@ -89,9 +96,9 @@ export const POWERSHELL_EDIT_MARKER = "[IO.File]::WriteAllText";
  * model sends anyway is still applied.
  */
 const POWERSHELL_EDIT_RULES = [
-	"You have no patch tool, apply_patch or batch-edit tool here, so a patch block is not applied. PowerShell replaces all of them. Every change to a file (editing, creating, overwriting, writing results or data) is a ```powershell block that I run. So never say you cannot write or change files: send the PowerShell that does it.",
+	"There is no patch tool here: every change to a file (edit, new file, results, data) is a ```powershell block that I run, so never say you cannot write files.",
 	"",
-	"To edit a file, do not ask me to edit it manually. Send one ```powershell block that replaces exact text, in exactly this shape:",
+	"To edit a file, send one ```powershell block that replaces exact text, in exactly this shape:",
 	"",
 	"```powershell",
 	"$p = 'C:\\full\\path\\to\\file.py'",
@@ -107,11 +114,9 @@ const POWERSHELL_EDIT_RULES = [
 	`${POWERSHELL_EDIT_MARKER}($p, $t.Replace($old, $new), [Text.UTF8Encoding]::new($false))`,
 	"```",
 	"",
-	"Edit rules:",
-	"- $old is copied exactly from the file, with enough lines to be unique. More edits: repeat the $old, $new and Replace lines in the same block.",
-	"- The closing '@ starts its line, in every block.",
+	"- $old is copied exactly from the file, enough lines to be unique; for more edits repeat the $old, $new and Replace lines. The closing '@ starts its line.",
 	"",
-	"To create a file or write it whole (new code, results, data such as .jsonl):",
+	"To write a whole file:",
 	"",
 	"```powershell",
 	"$p = 'C:\\full\\path\\to\\out.jsonl'",
@@ -121,13 +126,13 @@ const POWERSHELL_EDIT_RULES = [
 	`${POWERSHELL_EDIT_MARKER}($p, $text + "\`n", [Text.UTF8Encoding]::new($false))`,
 	"```",
 	"",
-	'- Long output: write it in parts of at most 80 lines, one part per reply. The first part uses WriteAllText as above; each later part appends with [IO.File]::AppendAllText($p, $text + "`n", [Text.UTF8Encoding]::new($false)). Do not try to fit a big file into one reply.',
-	"- Never Set-Content, Out-File or > for code or data: they change the encoding.",
+	'- Big output: at most 80 lines per reply; later parts append with [IO.File]::AppendAllText($p, $text + "`n", [Text.UTF8Encoding]::new($false)).',
+	"- Never Set-Content, Out-File or > (they change the encoding).",
 	"",
 ];
 
 const CLOSING = [
-	"I will then paste you the results of what has been done that I followed you.",
+	"I'll paste back what happened.",
 ];
 
 export const SIMPLE_WEB_SYSTEM_PROMPT = [
@@ -144,14 +149,23 @@ export const SIMPLE_WEB_POWERSHELL_EDIT_PROMPT = [
 ].join("\n");
 
 /**
- * Fill the `Folder:` line with the session's working folder, or drop the line
- * when there is none. Without it the model has no idea where "the project" is
- * and opens with `Get-Location` or guesses a path. A prompt that never had the
- * line is returned unchanged.
+ * Fill the opener line: a random opener from `OPENERS`, plus the session's working
+ * folder when there is one. Without the folder the model has no idea where "the
+ * project" is and opens with `Get-Location` or guesses a path. `pick` chooses the
+ * opener (tests pass a fixed one). A prompt without the line is returned unchanged.
  */
-export function withWebPromptFolder(prompt: string, folder?: string): string {
+export function withWebPromptFolder(
+	prompt: string,
+	folder?: string,
+	pick: number = Math.floor(Math.random() * OPENERS.length),
+): string {
 	const trimmed = folder?.trim();
-	return trimmed
-		? prompt.replace(FOLDER_LINE, () => `Folder: ${trimmed}`)
-		: prompt.replace(`${FOLDER_LINE}\n\n`, "");
+	const [opener, tail] = OPENERS[pick % OPENERS.length];
+	const line = trimmed ? opener + tail.replace("{folder}", () => trimmed) : opener;
+	return prompt.replace(OPENER_LINE, () => line);
+}
+
+/** The prompt with its opener line removed: the part that is the same in every chat. */
+export function webPromptRules(prompt: string): string {
+	return prompt.replace(`${OPENER_LINE}\n\n`, "");
 }

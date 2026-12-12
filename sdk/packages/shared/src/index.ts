@@ -330,6 +330,7 @@ export {
 	POWERSHELL_EDIT_MARKER,
 	SIMPLE_WEB_POWERSHELL_EDIT_PROMPT,
 	SIMPLE_WEB_SYSTEM_PROMPT,
+	webPromptRules,
 	withWebPromptFolder,
 } from "./prompt/simple-web";
 export { CLINE_DEFAULT_MODEL_ID } from "./providers/defaults";
