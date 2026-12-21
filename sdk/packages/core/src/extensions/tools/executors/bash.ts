@@ -351,11 +351,49 @@ function readShellOutputFile(path: string): string {
 	return bytes.toString("utf8");
 }
 
+const STOPPED_MARK = "stopped";
+/** Shell convention for a command ended by Ctrl+C (128 + SIGINT). */
+const STOPPED_EXIT_CODE = 130;
+
+/**
+ * C# loaded into the foreground window so Ctrl+C always ends the command.
+ *
+ * The hub runs in its own process group, which makes Windows ignore Ctrl+C in
+ * every process below it; the first call in `Arm` turns it back on. PowerShell
+ * then stops the pipeline itself, but it waits until every holder of the
+ * output pipe is gone, and a browser the command started can hold it for good.
+ * So after a short grace for last output, report the stop and end the window.
+ */
+const CTRL_C_HELPER = [
+	"public delegate bool Handler(uint type);",
+	'[DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(Handler handler, bool add);',
+	"static Handler keep;",
+	"public static void Arm(string donePath) {",
+	"  SetConsoleCtrlHandler(null, false);",
+	"  keep = delegate(uint type) {",
+	"    if (type > 1) return false;",
+	"    var thread = new System.Threading.Thread(delegate() {",
+	"      System.Threading.Thread.Sleep(2000);",
+	`      if (!System.IO.File.Exists(donePath)) System.IO.File.WriteAllText(donePath, "${STOPPED_MARK}");`,
+	"      System.Diagnostics.Process.GetCurrentProcess().Kill();",
+	"    });",
+	"    thread.IsBackground = true;",
+	"    thread.Start();",
+	"    return false;",
+	"  };",
+	"  SetConsoleCtrlHandler(keep, true);",
+	"}",
+].join("\n");
+
 /**
  * A foreground run the user chose on Windows: open the command in its own
  * console window so it can be watched live. Its output is also teed to a
  * file, which is returned when the command finishes. The window then stays
  * open until the user presses Enter.
+ *
+ * A command that never ends by itself (a server, a listen loop) is stopped
+ * with Ctrl+C in the window, by closing the window, or with Esc in cline. All
+ * three return the output printed so far.
  */
 function runInVisibleWindow(
 	command: string,
@@ -375,10 +413,15 @@ function runInVisibleWindow(
 	const script = [
 		"$ErrorActionPreference = 'Continue'",
 		`try { $Host.UI.RawUI.WindowTitle = 'cline: ' + ${psLiteral(title)} } catch {}`,
+		`try { Add-Type -Namespace Cline -Name CtrlC -MemberDefinition ${psLiteral(CTRL_C_HELPER)}; [Cline.CtrlC]::Arm(${psLiteral(donePath)}) } catch {}`,
+		// Python holds back output that goes to a pipe, so the window would stay
+		// empty and a stopped command would return nothing.
+		"$env:PYTHONUNBUFFERED = '1'",
 		`Set-Location -LiteralPath ${psLiteral(cwd)}`,
+		"Write-Host 'Ctrl+C stops the command and sends its output so far to cline.' -ForegroundColor DarkGray",
 		`Write-Host ('PS ' + (Get-Location).Path + '> ' + ${psLiteral(command)}) -ForegroundColor Cyan`,
 		"$global:LASTEXITCODE = 0",
-		"$__clineCode = 0",
+		`$__clineCode = '${STOPPED_MARK}'`,
 		"try {",
 		"& {",
 		command,
@@ -386,13 +429,16 @@ function runInVisibleWindow(
 		// Out-Host draws each result now. Left to implicit output, PowerShell
 		// 5.1 holds tables back and the Read-Host below keeps them hidden.
 		`  Tee-Object -FilePath ${psLiteral(outPath)} | Out-Host`,
-		"if ($LASTEXITCODE) { $__clineCode = $LASTEXITCODE }",
+		"$__clineCode = if ($LASTEXITCODE) { $LASTEXITCODE } else { 0 }",
 		"} catch {",
 		"$__clineCode = 1",
 		"Write-Host $_ -ForegroundColor Red",
 		`$_ | Out-String | Out-File -LiteralPath ${psLiteral(outPath)} -Append`,
+		// Ctrl+C ends the script here: only `finally` still runs, and the code
+		// is still the mark set above.
+		"} finally {",
+		`[System.IO.File]::WriteAllText(${psLiteral(donePath)}, [string]$__clineCode)`,
 		"}",
-		`Set-Content -LiteralPath ${psLiteral(donePath)} -Value $__clineCode -Encoding ASCII`,
 		"Write-Host ''",
 		'Write-Host "[exit $__clineCode] Output sent to cline. Press Enter to close this window." -ForegroundColor Yellow',
 		"[void](Read-Host)",
@@ -444,22 +490,55 @@ function runInVisibleWindow(
 				// The window may still hold a file; the OS temp dir is fine.
 			}
 		};
-		const onAbort = () =>
+		const rejectStopped = (note: string) => {
+			const output = collect();
+			cleanup();
+			reject(
+				new CommandExitError(
+					STOPPED_EXIT_CODE,
+					output ? `${note} Output so far:\n${output}` : `${note} No output.`,
+				),
+			);
+		};
+		let aborting = false;
+		const onAbort = () => {
+			if (aborting || settled) return;
+			aborting = true;
+			// Read the output only once the window is gone, so its last lines
+			// are in the file.
+			const stopped = () => {
+				clearTimeout(watchdog);
+				finish(() => rejectStopped("[Command was stopped by the user.]"));
+			};
+			const watchdog = setTimeout(() => {
+				child.kill();
+				stopped();
+			}, 5_000);
+			if (!child.pid) {
+				stopped();
+				return;
+			}
+			spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+				stdio: "ignore",
+				windowsHide: true,
+			})
+				.once("error", () => {
+					child.kill();
+					stopped();
+				})
+				.once("close", stopped);
+		};
+		/** Settle from the done file; false while it is missing or empty. */
+		const settleFromDoneFile = (): boolean => {
+			if (!existsSync(donePath)) return false;
+			const status = readFileSync(donePath, "utf8").trim();
+			if (!status) return false;
 			finish(() => {
-				if (child.pid) {
-					spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-						stdio: "ignore",
-						windowsHide: true,
-					}).once("error", () => child.kill());
+				if (status === STOPPED_MARK) {
+					rejectStopped("[Command was stopped by the user (Ctrl+C).]");
+					return;
 				}
-				cleanup();
-				reject(new Error("Command was aborted"));
-			});
-		const poll = setInterval(() => {
-			if (!existsSync(donePath)) return;
-			finish(() => {
-				const exitCode =
-					Number.parseInt(readFileSync(donePath, "utf8").trim(), 10) || 0;
+				const exitCode = Number.parseInt(status, 10) || 0;
 				const output = collect();
 				cleanup();
 				if (exitCode !== 0) {
@@ -475,16 +554,19 @@ function runInVisibleWindow(
 					resolve(output);
 				}
 			});
+			return true;
+		};
+		const poll = setInterval(() => {
+			if (!aborting) settleFromDoneFile();
 		}, 300);
 		child.on("exit", () => {
 			// The done file may land just before the window closes.
-			if (existsSync(donePath)) return;
-			finish(() => {
-				const output = collect();
-				cleanup();
-				const note = "[Command window was closed before the command finished]";
-				reject(new CommandExitError(1, output ? `${note}\n${output}` : note));
-			});
+			if (aborting || settleFromDoneFile()) return;
+			finish(() =>
+				rejectStopped(
+					"[Command window was closed before the command finished.]",
+				),
+			);
 		});
 		child.on("error", (error) =>
 			finish(() => {

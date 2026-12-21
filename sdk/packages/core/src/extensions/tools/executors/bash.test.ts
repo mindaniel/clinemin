@@ -1,8 +1,9 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentToolContext } from "@cline/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CommandExitError, createShellExecutor } from "./bash";
 
 const ctx: AgentToolContext = {
@@ -371,4 +372,33 @@ describe.runIf(process.platform === "win32")("createWindowsExecutor", () => {
 		expect(output).toContain("started");
 		expect(Date.now() - startedAt).toBeLessThan(10_000);
 	}, 25_000);
+
+	it("returns the output so far when a foreground window is stopped", async () => {
+		const controller = new AbortController();
+		const dir = mkdtempSync(join(tmpdir(), "cline-fg-test-"));
+		const ready = join(dir, "ready");
+		const run = createShellExecutor({ shell: "powershell" })(
+			`'tick'; 'tock'; Set-Content -LiteralPath '${ready}' -Value 1; while ($true) { Start-Sleep -Milliseconds 100 }`,
+			process.cwd(),
+			{
+				...ctx,
+				signal: controller.signal,
+				metadata: { commandNoTimeout: true },
+			},
+		).catch((error: unknown) => error);
+		try {
+			await vi.waitFor(() => expect(existsSync(ready)).toBe(true), {
+				timeout: 20_000,
+				interval: 100,
+			});
+		} finally {
+			controller.abort();
+		}
+		const error = await run;
+		rmSync(dir, { recursive: true, force: true });
+		expect(error).toBeInstanceOf(CommandExitError);
+		expect((error as CommandExitError).output).toBe(
+			"[Command was stopped by the user.] Output so far:\ntick\ntock",
+		);
+	}, 30_000);
 });
