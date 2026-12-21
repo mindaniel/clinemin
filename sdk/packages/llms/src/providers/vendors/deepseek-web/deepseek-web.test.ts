@@ -1018,6 +1018,35 @@ describe("deepseek-web parseLooseDeepSeekToolCalls", () => {
 		expect(loose[0].name).toBe("run_commands");
 	});
 
+	it("runs the command sent after a patch, patch first", () => {
+		const patch =
+			"*** Begin Patch\n*** Update File: C:\\a\\phim.py\n@@\n+import requests\n import undetected_chromedriver as uc\n*** End Patch";
+		const reply = `${patch}\n\nThen run again:\n\n\`\`\`powershell\npy C:\\a\\phim.py\n\`\`\`\n\nPaste the output.`;
+		const { cleanedContent, toolCalls } = parseDeepSeekToolCalls(reply, [
+			"apply_patch",
+			"run_commands",
+		]);
+		expect(toolCalls).toEqual([
+			{ name: "apply_patch", arguments: { input: patch } },
+			{
+				name: "run_commands",
+				arguments: { commands: ["py C:\\a\\phim.py"] },
+			},
+		]);
+		expect(cleanedContent).not.toContain("```");
+		expect(cleanedContent).toContain("Then run again:");
+	});
+
+	it("leaves the command as text when the session has no run_commands", () => {
+		const reply =
+			"*** Begin Patch\n*** End Patch\n```powershell\nGet-Date\n```";
+		const { cleanedContent, toolCalls } = parseDeepSeekToolCalls(reply, [
+			"apply_patch",
+		]);
+		expect(toolCalls).toHaveLength(1);
+		expect(cleanedContent).toContain("Get-Date");
+	});
+
 	it("normalizes powershell and applypatch aliases", () => {
 		const powershellReply =
 			'<tool>{"name":"powershell","arguments":{"commands":["Get-ChildItem"]}}</tool>';

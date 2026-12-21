@@ -1,5 +1,6 @@
 import { jsonrepair } from "jsonrepair";
 import { parsePatchBlocks } from "../tool-pipeline/patch-block";
+import { extractShellFenceCommands } from "../tool-pipeline/shell-fence";
 import { scanToolBlocks } from "../tool-pipeline/tool-block-scanner";
 
 // ── Tool-call parsing ──────────────────────────────────────────────────────
@@ -207,8 +208,17 @@ export function parseDeepSeekToolCalls(
 	// `editor` is untouched. See tool-pipeline/patch-block.ts.
 	const patched = parsePatchBlocks(cleanedParts.join("").trim(), toolNames);
 	toolCalls.push(...patched.toolCalls);
+	if (patched.toolCalls.length === 0) {
+		return { cleanedContent: patched.cleanedContent, toolCalls };
+	}
 
-	return { cleanedContent: patched.cleanedContent, toolCalls };
+	// "Patch this, then run that" comes as a patch plus a ```powershell fence in
+	// one reply. Every provider stops at the first parser that finds a call, so
+	// the shell-fence fallback never ran and the command was dropped. The
+	// patches stay first: the command is there to test the edited file.
+	const shell = extractShellFenceCommands(patched.cleanedContent, toolNames);
+	toolCalls.push(...shell.toolUses);
+	return { cleanedContent: shell.remainingText.trim(), toolCalls };
 }
 
 /**

@@ -45,6 +45,7 @@ import {
 	parsePatchBlocks,
 	unappliedPatchNotice,
 } from "../tool-pipeline/patch-block";
+import { extractShellFenceCommands } from "../tool-pipeline/shell-fence";
 import { validateToolCalls } from "../tool-pipeline/tool-dispatcher";
 import type { ProviderFactoryResult } from "../types";
 import { connectBrowser } from "./browser";
@@ -244,7 +245,13 @@ function parseCapturedReply(
 	}
 
 	if (patchCalls.length > 0) {
-		return { text: remainingText, toolCalls: patchCalls, usage };
+		// A command sent along with the patch runs after it.
+		const shell = extractShellFenceCommands(remainingText, toolNames);
+		return {
+			text: shell.remainingText.trim(),
+			toolCalls: [...patchCalls, ...shell.toolUses],
+			usage,
+		};
 	}
 
 	const { cleanedContent, toolCalls } = parseDeepSeekToolCalls(text, toolNames);
