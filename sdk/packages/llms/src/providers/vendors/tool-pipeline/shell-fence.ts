@@ -93,6 +93,15 @@ const ASKS_FOR_OUTPUT_RE =
 	/\b(?:paste|share|send|post|show me|give me)\b[^.!?]{0,40}\b(?:output|results?)\b|\b(?:once|after|when) you(?:'ve| have)? (?:run|ran|execute)\b|\bwaiting for (?:the|its|your) (?:output|results?)\b|\bI(?:'ll| will) (?:continue|proceed) (?:once|after|when)\b/i;
 
 /**
+ * A model saying what it is about to find out ("Let me check whether the
+ * driver was downloaded", "I'll confirm the version") is waiting on the
+ * command above. A report says what it found. Checked over the whole tail,
+ * because the model often explains first and ends with a question to the user.
+ */
+const ANNOUNCES_NEXT_STEP_RE =
+	/\b(?:let me|let's|I(?:'ll| will|'m going to))\s+(?:first\s+|now\s+|quickly\s+)?(?:check|see|confirm|verify|look|inspect|find out|figure out|test|diagnose|investigate)\b/i;
+
+/**
  * True when `textAfterLastFence`, the rest of a reply after its last shell
  * fence, is long enough that the fences above it are quotes in a report, not
  * commands to run.
@@ -102,6 +111,7 @@ export function isReportAfterShellFence(textAfterLastFence: string): boolean {
 	if (tail.length <= REPORT_TAIL_CHARS) return false;
 	// A long tail that ends by asking for the output (an answer to a side
 	// question, then "paste the output and I'll continue") is still a request.
+	if (ANNOUNCES_NEXT_STEP_RE.test(tail)) return false;
 	return !ASKS_FOR_OUTPUT_RE.test(tail.slice(-REPORT_TAIL_CHARS));
 }
 

@@ -152,6 +152,17 @@ describe("a report quoting its commands", () => {
 		expect(extractShellFenceCommands(text, TOOLS).toolUses).toEqual([]);
 	});
 
+	it("runs a fence followed by a long note that says what it checks next", () => {
+		const note = `Two things stand out: ${"the driver version may not match the browser. ".repeat(8)}Let me check whether a driver was downloaded at all. Meanwhile: **did you click Open browser?**`;
+		const text = `${LAUNCH}\n\n${note}`;
+		expect(extractShellFenceCommands(text, TOOLS).toolUses).toHaveLength(1);
+	});
+
+	it("still runs nothing for a report that ends with let me know", () => {
+		const text = `${LAUNCH}\n\n${RESULTS}\n\nLet me know if you want the next step.`;
+		expect(extractShellFenceCommands(text, TOOLS).toolUses).toEqual([]);
+	});
+
 	it("still runs a fence after a long explanation", () => {
 		const text = `${RESULTS}\n\n${LAUNCH}`;
 		expect(extractShellFenceCommands(text, TOOLS).toolUses).toHaveLength(1);
