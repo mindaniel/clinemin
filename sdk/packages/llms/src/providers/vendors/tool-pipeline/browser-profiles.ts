@@ -235,8 +235,17 @@ const SESSION_PORT_STEP = 1000;
 
 let cachedSessionShift: number | undefined;
 
-/** Windows session id of this process, or undefined when unknown. */
-function windowsSessionId(): number | undefined {
+/**
+ * Windows session of this process, or undefined when unknown.
+ *
+ * `name` is "Console" for whoever sits at the machine and "RDP-Tcp#N" for a
+ * remote desktop user. The console is NOT always session 1: every sign-out or
+ * fast user switch hands out a new id, so after a while the one person on a
+ * Home PC sits in session 7 (or 12, ...). Shifting on the id alone moved that
+ * user's ports to 15222 while any process whose `tasklist` call failed kept
+ * 9222, and the two launched Chrome on one profile on different ports.
+ */
+function windowsSession(): { name: string; id: number } | undefined {
 	try {
 		const out = execFileSync(
 			"tasklist",
@@ -246,7 +255,8 @@ function windowsSessionId(): number | undefined {
 		// "bun.exe","1234","RDP-Tcp#1","3","120,000 K"
 		const fields = out.trim().split('","');
 		const id = Number(fields[3]);
-		return Number.isInteger(id) && id >= 0 ? id : undefined;
+		if (!Number.isInteger(id) || id < 0) return undefined;
+		return { name: fields[2] ?? "", id };
 	} catch {
 		return undefined;
 	}
@@ -265,11 +275,16 @@ export function sessionPortShift(): number {
 	if (cachedSessionShift !== undefined) return cachedSessionShift;
 	let shift = 0;
 	if (process.platform === "win32") {
-		const id = windowsSessionId();
-		// Session 0 is services, 1 is usually the console.
-		if (id !== undefined && id > 1) {
+		const session = windowsSession();
+		// The console keeps the stock ports whatever its id; only remote
+		// sessions (which never share a console with it) are moved.
+		if (
+			session !== undefined &&
+			session.id > 1 &&
+			session.name.toLowerCase() !== "console"
+		) {
 			// Keep the highest profile port under 65535.
-			shift = ((id - 1) % 50) * SESSION_PORT_STEP;
+			shift = ((session.id - 1) % 50) * SESSION_PORT_STEP;
 		}
 	}
 	cachedSessionShift = shift;

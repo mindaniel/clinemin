@@ -10,6 +10,7 @@ and browser-path.ts:
   debug port    stock port + session shift + portOffset * 10   (portOffset from
                 ~/.cline/browser-profiles.json; session shift as clinemin's
                 sessionPortShift: (Windows session id - 1) * 1000 for id > 1,
+                (RDP sessions only; the console keeps stock ports),
                 override with CLINE_BROWSER_SESSION_PORT_SHIFT)
   browser       Chrome, Edge, Brave, Chromium (first found), or RUNBATCH_BROWSER
 
@@ -65,7 +66,11 @@ def _session_shift():
     try:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {os.getpid()}", "/FO", "CSV", "/NH"],
                              capture_output=True, text=True, timeout=5).stdout
-        sid = int(out.strip().split('","')[3])
+        fields = out.strip().split('","')
+        sid = int(fields[3])
+        # The console keeps stock ports whatever its id (it is often not 1).
+        if fields[2].lower() == "console":
+            return 0
         return ((sid - 1) % 50) * SESSION_PORT_STEP if sid > 1 else 0
     except Exception:
         return 0
