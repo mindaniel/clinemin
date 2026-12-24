@@ -49,19 +49,61 @@ describe("cross-process state", () => {
 		const { bindChatKey, getBoundChatKey, clearChatKeyBinding } = await import(
 			"./chat-target"
 		);
-		bindChatKey("chatgpt-web", "b92d63df78076b1340c03089");
+		bindChatKey("chatgpt-web", "b92d63df78076b1340c03089", "cli-a");
 
 		const pinned = await inAFreshProcess(async () =>
-			getBoundChatKey("chatgpt-web"),
+			getBoundChatKey("chatgpt-web", "cli-a"),
 		);
 		expect(pinned).toBe("b92d63df78076b1340c03089");
 
 		// Clearing has to cross the boundary too, or a hub-side session keeps
 		// writing into a chat the CLI has already let go of.
-		clearChatKeyBinding("chatgpt-web");
+		clearChatKeyBinding("chatgpt-web", "cli-a");
 		expect(
-			await inAFreshProcess(async () => getBoundChatKey("chatgpt-web")),
+			await inAFreshProcess(async () =>
+				getBoundChatKey("chatgpt-web", "cli-a"),
+			),
 		).toBeUndefined();
+	});
+
+	it("keeps a /findchat pin to its own CLI session", async () => {
+		const { bindChatKey, resolveChatKey } = await import("./chat-target");
+		const { runWithCliSession } = await import("./cli-session-scope");
+		// An old session resumed in one terminal is pinned to its old chat.
+		bindChatKey("deepseek-web-v2", "old-chat", "cli-old");
+
+		// The hub runs a turn for a fresh session (another terminal, or this
+		// one after /clear): it must hash to its own chat, not the pinned one.
+		const fresh = await inAFreshProcess(async () => {
+			const { resolveChatKey } = await import("./chat-target");
+			const { runWithCliSession } = await import("./cli-session-scope");
+			return runWithCliSession("cli-new", () =>
+				resolveChatKey("deepseek-web-v2", () => "fresh-hash"),
+			);
+		});
+		expect(fresh).toBe("fresh-hash");
+
+		// The pinned session still reaches its chat.
+		expect(
+			runWithCliSession("cli-old", () =>
+				resolveChatKey("deepseek-web-v2", () => "other-hash"),
+			),
+		).toBe("old-chat");
+	});
+
+	it("ignores a pin file from before pins were per session", async () => {
+		fs.writeFileSync(
+			path.join(TEST_DIR, "chat-pins.json"),
+			JSON.stringify({ "deepseek-web-v2": "legacy-chat" }),
+		);
+		const fresh = await inAFreshProcess(async () => {
+			const { resolveChatKey } = await import("./chat-target");
+			const { runWithCliSession } = await import("./cli-session-scope");
+			return runWithCliSession("cli-x", () =>
+				resolveChatKey("deepseek-web-v2", () => "fresh-hash"),
+			);
+		});
+		expect(fresh).toBe("fresh-hash");
 	});
 
 	it("routes a CLI-side /compact into the chat the hub's last turn used", async () => {

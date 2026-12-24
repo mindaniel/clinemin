@@ -76,8 +76,10 @@
  * The hash works as long as the CLI conversation and the web chat were created
  * together. Resuming an old CLI session from `/history` and wanting it to talk
  * to a specific existing web chat is the case it cannot express — so `/findchat`
- * pins the pair explicitly: `bindChatKey(providerId, chatKey)` makes every
- * subsequent turn of this CLI session go to that chat, hash ignored.
+ * pins the pair explicitly: `bindChatKey(providerId, chatKey, sessionId)` makes
+ * every subsequent turn of that CLI session go to that chat, hash ignored.
+ * Pins are per CLI session: other sessions on the same provider, including the
+ * fresh one `/clear` starts, keep hashing to their own chats.
  *
  * The binding is one-to-one. Binding a web chat that another CLI session
  * already claimed takes it over; the CLI side (apps/cli/src/utils/chat-binding.ts)
@@ -88,11 +90,12 @@
  * restart. Re-run `/findchat` afterwards to pin the new session to a chat.
  */
 
+import { getCurrentCliSessionId } from "./cli-session-scope";
 import { clineStateFile, readStateFile, writeStateFile } from "./process-file";
 import { processGlobal } from "./process-global";
 
 /**
- * Where a `/findchat` pin is written so the OTHER PROCESS can read it.
+ * Where `/findchat` pins are written so the OTHER PROCESS can read them.
  *
  * `/findchat` runs in the CLI process; the provider that has to honour the pin
  * usually runs in the hub daemon (`backendMode: "auto"` prefers a running hub).
@@ -100,21 +103,40 @@ import { processGlobal } from "./process-global";
  * invisible to the provider and every pinned turn still hashed its way into a
  * brand-new web chat. See `process-file.ts`.
  *
- * `{ "chatgpt-web": "b92d63df78076b1340c03089" }` -- provider id to chat key.
+ * Keyed by provider id, then by CLI session id. One hub serves every terminal,
+ * so a pin keyed by provider alone captured every session on that provider: a
+ * terminal resuming a pinned old session re-pinned the file, and a fresh chat
+ * in another terminal (or the same one after `/clear`) went into the old chat.
+ *
+ * `{ "chatgpt-web": { "1787775431786_af60e": "b92d63df78076b1340c03089" } }`
+ *
+ * The old flat layout (`{ "chatgpt-web": "<chatKey>" }`) is ignored: a pin with
+ * no session behind it is exactly the leak this layout removes.
  */
 const PINS_FILE = clineStateFile("chat-pins.json");
 
-type PinsFile = Record<string, string>;
+/** Pins kept per provider; older sessions' pins are dropped first. */
+const MAX_PINS_PER_PROVIDER = 50;
+
+type PinsFile = Record<string, Record<string, string>>;
 
 function readPins(): PinsFile {
-	const parsed = readStateFile<PinsFile>(PINS_FILE);
-	if (!parsed || Array.isArray(parsed)) return {};
+	const parsed = readStateFile<Record<string, unknown>>(PINS_FILE);
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
 	const pins: PinsFile = {};
-	for (const [providerId, chatKey] of Object.entries(parsed)) {
-		if (typeof chatKey === "string" && chatKey) pins[providerId] = chatKey;
+	for (const [providerId, bySession] of Object.entries(parsed)) {
+		if (!bySession || typeof bySession !== "object" || Array.isArray(bySession))
+			continue;
+		const entries: Record<string, string> = {};
+		for (const [sessionId, chatKey] of Object.entries(bySession)) {
+			if (typeof chatKey === "string" && chatKey) entries[sessionId] = chatKey;
+		}
+		if (Object.keys(entries).length > 0) pins[providerId] = entries;
 	}
 	return pins;
 }
+
+type ActiveKeysFile = Record<string, string>;
 
 /**
  * Where the last ordinary turn's chat key is written so the OTHER PROCESS can
@@ -128,10 +150,10 @@ function readPins(): PinsFile {
  */
 const ACTIVE_FILE = clineStateFile("chat-active.json");
 
-function readActiveKeys(): PinsFile {
-	const parsed = readStateFile<PinsFile>(ACTIVE_FILE);
+function readActiveKeys(): ActiveKeysFile {
+	const parsed = readStateFile<ActiveKeysFile>(ACTIVE_FILE);
 	if (!parsed || Array.isArray(parsed)) return {};
-	const keys: PinsFile = {};
+	const keys: ActiveKeysFile = {};
 	for (const [providerId, chatKey] of Object.entries(parsed)) {
 		if (typeof chatKey === "string" && chatKey) keys[providerId] = chatKey;
 	}
@@ -146,7 +168,7 @@ const state = () =>
 		lastActiveChatKeys: new Map<string, string>(),
 		/** Set when the next call must reuse the last chat instead of hashing. */
 		reuseLastChat: false,
-		/** Sticky `/findchat` binding, per provider id. */
+		/** Sticky `/findchat` binding, per `pinSlot(provider, session)`. */
 		boundChatKeys: new Map<string, string>(),
 	}));
 
@@ -214,28 +236,53 @@ export function clearChatKeyOverride(): void {
 	state().reuseLastChat = false;
 }
 
+/** In-memory slot for a pin: provider and CLI session together. */
+function pinSlot(providerId: string, sessionId: string | undefined): string {
+	return `${providerId}\u0000${sessionId ?? ""}`;
+}
+
 /**
- * Pin this CLI session's turns to one web chat, ignoring the prompt hash (see
- * "Sticky `/findchat` bindings" above). Replaces any existing binding for the
- * provider.
+ * Pin a CLI session's turns to one web chat, ignoring the prompt hash (see
+ * "Sticky `/findchat` bindings" above). Replaces any existing binding of that
+ * session on the provider; other sessions keep theirs.
+ *
+ * `sessionId` defaults to the CLI session of the current run. The CLI calls
+ * this outside any run, so it passes the id explicitly.
  */
-export function bindChatKey(providerId: string, chatKey: string): void {
-	state().boundChatKeys.set(providerId, chatKey);
-	writeStateFile(PINS_FILE, { ...readPins(), [providerId]: chatKey });
+export function bindChatKey(
+	providerId: string,
+	chatKey: string,
+	sessionId: string | undefined = getCurrentCliSessionId(),
+): void {
+	state().boundChatKeys.set(pinSlot(providerId, sessionId), chatKey);
+	if (!sessionId) return;
+	const pins = readPins();
+	const bySession = { ...(pins[providerId] ?? {}) };
+	// Delete first so a re-pin moves to the end and survives the trim.
+	delete bySession[sessionId];
+	bySession[sessionId] = chatKey;
+	pins[providerId] = Object.fromEntries(
+		Object.entries(bySession).slice(-MAX_PINS_PER_PROVIDER),
+	);
+	writeStateFile(PINS_FILE, pins);
 }
 
-/** Drop the sticky binding, returning the provider to hash-derived routing. */
-export function clearChatKeyBinding(providerId: string): void {
-	state().boundChatKeys.delete(providerId);
+/** Drop a session's sticky binding, returning it to hash-derived routing. */
+export function clearChatKeyBinding(
+	providerId: string,
+	sessionId: string | undefined = getCurrentCliSessionId(),
+): void {
+	state().boundChatKeys.delete(pinSlot(providerId, sessionId));
+	if (!sessionId) return;
 	const pins = readPins();
-	if (pins[providerId] !== undefined) {
-		delete pins[providerId];
-		writeStateFile(PINS_FILE, pins);
-	}
+	if (pins[providerId]?.[sessionId] === undefined) return;
+	delete pins[providerId][sessionId];
+	if (Object.keys(pins[providerId]).length === 0) delete pins[providerId];
+	writeStateFile(PINS_FILE, pins);
 }
 
 /**
- * The provider's sticky binding, if `/findchat` set one.
+ * The sticky binding `/findchat` set for this CLI session, if any.
  *
  * The pin file wins, and is re-read every turn. `/findchat` runs in the CLI
  * process while the provider usually runs in the hub daemon, so the in-memory
@@ -244,8 +291,12 @@ export function clearChatKeyBinding(providerId: string): void {
  * dropped (session switch, compaction). The map stays as the fallback for when
  * the file cannot be written.
  */
-export function getBoundChatKey(providerId: string): string | undefined {
-	return readPins()[providerId] ?? state().boundChatKeys.get(providerId);
+export function getBoundChatKey(
+	providerId: string,
+	sessionId: string | undefined = getCurrentCliSessionId(),
+): string | undefined {
+	const fromFile = sessionId ? readPins()[providerId]?.[sessionId] : undefined;
+	return fromFile ?? state().boundChatKeys.get(pinSlot(providerId, sessionId));
 }
 
 /**

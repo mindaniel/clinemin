@@ -154,12 +154,14 @@ export function createInteractiveSessionRuntime(input: {
 	let pendingResumeSessionId = input.resumeSessionId?.trim() || undefined;
 
 	const clearActiveSession = (): void => {
-		if (activeSessionId) clearSessionBrowserProfile(activeSessionId);
+		if (activeSessionId) {
+			clearSessionBrowserProfile(activeSessionId);
+			// Live half only — the persisted record stays, so restarting this
+			// same session id re-pins it below.
+			clearChatKeyBinding(input.config.providerId, activeSessionId);
+		}
 		activeSessionId = "";
 		setActiveCliSession(undefined);
-		// Live half only — the persisted record stays, so restarting this same
-		// session id re-pins it below.
-		clearChatKeyBinding(input.config.providerId);
 	};
 
 	const applyStartedSession = (started: StartedSession): void => {
@@ -177,9 +179,9 @@ export function createInteractiveSessionRuntime(input: {
 		// falling back to the prompt hash. See utils/chat-binding.ts.
 		const binding = readChatBinding(started.sessionId);
 		if (binding && binding.providerId === input.config.providerId) {
-			bindChatKey(binding.providerId, binding.chatKey);
+			bindChatKey(binding.providerId, binding.chatKey, started.sessionId);
 		} else {
-			clearChatKeyBinding(input.config.providerId);
+			clearChatKeyBinding(input.config.providerId, started.sessionId);
 		}
 	};
 
@@ -586,9 +588,9 @@ export function createInteractiveSessionRuntime(input: {
 		startupError = undefined;
 		const manager = sessionManager;
 		const sessionId = activeSessionId;
-		if (sessionId) {
-			clearChatBinding(sessionId); // Remove persistent chat binding so we start a fresh chat
-		}
+		// The old session keeps its persisted `/findchat` pin, so resuming it
+		// from `/history` still reaches its chat. The fresh session gets a new
+		// id, and pins are per session, so it hashes to a chat of its own.
 		clearActiveSession();
 		if (manager && sessionId) {
 			await manager.stop(sessionId);

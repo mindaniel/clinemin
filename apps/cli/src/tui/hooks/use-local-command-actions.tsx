@@ -625,7 +625,7 @@ export function useLocalCommandActions(input: {
 			providerId,
 			chatKey: chosen.chatKey,
 		});
-		bindChatKey(providerId, chosen.chatKey);
+		bindChatKey(providerId, chosen.chatKey, cliSessionId);
 		session.appendEntry({
 			kind: "status",
 			text: stolenFrom
