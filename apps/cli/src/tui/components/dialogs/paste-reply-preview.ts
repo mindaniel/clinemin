@@ -13,6 +13,8 @@
  */
 export interface PasteReplyPreview {
 	text: string;
+	/** True when `/paste` wrapped the clipboard in a PowerShell fence. */
+	wrappedAsCommand: boolean;
 	lines: number;
 	/** Tool names the reply appears to call, in the order they appear. */
 	toolNames: string[];
@@ -23,62 +25,160 @@ export interface PasteReplyPreview {
 // First words that make a line a shell command rather than prose. PowerShell
 // Verb-Noun cmdlets are matched by shape; everything else must be listed.
 const BARE_COMMAND_WORDS = new Set([
+	"7z",
 	"bun",
 	"bunx",
+	"cargo",
 	"cat",
 	"cd",
+	"choco",
 	"cline",
+	"cmd",
+	"copy",
 	"cp",
 	"curl",
+	"del",
 	"dir",
+	"docker",
+	"dotnet",
 	"echo",
+	"foreach",
 	"findstr",
+	"gc",
+	"gci",
 	"gh",
 	"git",
+	"go",
 	"grep",
+	"icacls",
+	"if",
+	"ipconfig",
+	"java",
+	"kill",
 	"ls",
+	"md",
 	"mkdir",
+	"move",
 	"mv",
+	"netstat",
 	"node",
 	"npm",
 	"npx",
 	"pip",
+	"pip3",
 	"pnpm",
+	"popd",
 	"powershell",
+	"pushd",
+	"pwd",
 	"pwsh",
 	"py",
 	"python",
 	"python3",
+	"rd",
+	"ren",
 	"rg",
 	"rm",
 	"rmdir",
+	"robocopy",
+	"sc",
+	"schtasks",
+	"sl",
+	"sls",
+	"start",
+	"taskkill",
+	"tasklist",
+	"try",
+	"type",
 	"uv",
+	"where",
+	"winget",
+	"wsl",
+	"xcopy",
 	"yarn",
 ]);
 
+const LOWER_CMDLET_RE =
+	/^(?:add|clear|compare|convert|convertto|convertfrom|copy|export|expand|compress|format|get|import|invoke|join|measure|move|new|out|remove|rename|resolve|restart|select|set|sort|split|start|stop|test|update|wait|where|write)-[a-z][a-z0-9]*$/;
+
 function isBareCommandLine(line: string): boolean {
 	const trimmed = line.trim();
-	if (/^(?:&\s|\.{1,2}[\\/]|\$\w+\s*=)/.test(trimmed)) return true;
-	const first = trimmed.split(/\s+/, 1)[0] ?? "";
-	if (/^[A-Z][a-z]+-[A-Z][A-Za-z]+$/.test(first)) return true;
+	if (
+		/^(?:&\s|\.{1,2}[\\/]|\$[\w:]+(?:\.\w+)*\s*[+-]?=|[A-Za-z]:[\\/])/.test(
+			trimmed,
+		)
+	) {
+		return true;
+	}
+	const first = trimmed.split(/[\s(]/, 1)[0] ?? "";
+	// Verb-Noun: Get-ChildItem, Import-Csv, or a common verb in lower case
+	// (get-childitem). "Well-known" is prose: its noun starts in lower case.
+	if (/^[A-Z][a-z]+-[A-Z][A-Za-z0-9]*$/.test(first)) return true;
+	if (LOWER_CMDLET_RE.test(first)) return true;
 	// Case-sensitive on purpose: a sentence starts "Git is ...", a command "git".
 	return BARE_COMMAND_WORDS.has(first.replace(/\.exe$/, ""));
 }
 
+/** A line a script may hold that says nothing about whether it is one. */
+function isNeutralLine(line: string): boolean {
+	const trimmed = line.trim();
+	return (
+		trimmed === "" || trimmed.startsWith("#") || /^[{}()|]+;?$/.test(trimmed)
+	);
+}
+
+/** True when the first line that means anything is a command. */
+function startsWithCommand(lines: string[]): boolean {
+	const first = lines.find((line) => !isNeutralLine(line));
+	return first !== undefined && isBareCommandLine(first);
+}
+
+function fence(body: string): string {
+	return `\`\`\`powershell\n${body.replace(/^\n+|\s+$/g, "")}\n\`\`\``;
+}
+
 /**
- * A reply that is nothing but a few shell command lines — no fence, no tool
- * envelope — as happens when the browser copy drops the code block around a
- * command. Every provider reads that as a plain text answer, so `/paste` wraps
- * it in a PowerShell fence, which every provider runs as `run_commands`.
+ * A reply that is a PowerShell command with no fence (or only an untagged
+ * one) and no tool envelope, as happens when the browser copy drops the code
+ * block, or when the command was copied straight out of the block. Every
+ * provider reads that as a plain text answer, so `/paste` wraps it in a
+ * PowerShell fence, which every provider runs as `run_commands`.
+ *
+ * `/paste` exists to hand a tool call back, so the test is loose: the first
+ * line that is not blank or a comment has to look like a command, and the rest
+ * may be anything (multi-line scripts, loops, here-strings). A pasted text
+ * answer starts with prose and is left alone. The dialog's `c` key overrides
+ * the guess: mode `command` wraps whatever is there, `text` wraps nothing.
  */
-export function wrapBareCommand(text: string): string | undefined {
-	if (text.includes("```") || /<\s*(?:tool|invoke|manager)\b/i.test(text)) {
+export type PasteMode = "auto" | "command" | "text";
+
+export function wrapBareCommand(
+	text: string,
+	mode: PasteMode = "auto",
+): string | undefined {
+	if (mode === "text") return undefined;
+	const forceCommand = mode === "command";
+	const trimmed = text.replace(/\r\n/g, "\n").trim();
+	if (trimmed === "") return undefined;
+	if (/<\s*(?:tool|invoke|manager)\b/i.test(trimmed)) return undefined;
+	if (trimmed.includes("*** Begin Patch")) return undefined;
+
+	// One untagged (or plain-text tagged) fence around the whole paste.
+	const onlyFence =
+		/^```(?:text|txt|plaintext)?[ \t]*\n([\s\S]*?)\n?```$/i.exec(trimmed);
+	if (onlyFence) {
+		const body = onlyFence[1] ?? "";
+		if (body.includes("```")) return undefined;
+		if (forceCommand || startsWithCommand(body.split("\n"))) {
+			return fence(body);
+		}
 		return undefined;
 	}
-	const lines = text.split("\n").filter((line) => line.trim() !== "");
-	if (lines.length === 0 || lines.length > 5) return undefined;
-	if (!lines.every(isBareCommandLine)) return undefined;
-	return `\`\`\`powershell\n${lines.map((line) => line.trim()).join("\n")}\n\`\`\``;
+	if (trimmed.includes("```")) return undefined;
+	if (forceCommand || startsWithCommand(trimmed.split("\n"))) {
+		return fence(trimmed);
+	}
+	return undefined;
 }
 
 /**
@@ -95,8 +195,12 @@ export function wrapBareCommand(text: string): string | undefined {
  * `<invoke>` announced every one of them as "no tool call found". The paste ran
  * anyway; the banner just said it would not, which reads as a refusal.
  */
-export function describePasteReply(raw: string): PasteReplyPreview {
-	const text = wrapBareCommand(raw.trim()) ?? raw.trim();
+export function describePasteReply(
+	raw: string,
+	mode: PasteMode = "auto",
+): PasteReplyPreview {
+	const wrapped = wrapBareCommand(raw, mode);
+	const text = wrapped ?? raw.trim();
 	const toolNames: string[] = [];
 
 	const invokePattern = /<\s*invoke\s+name\s*=\s*["']([^"']+)["']/gi;
@@ -129,6 +233,7 @@ export function describePasteReply(raw: string): PasteReplyPreview {
 	}
 	return {
 		text,
+		wrappedAsCommand: wrapped !== undefined,
 		lines: text === "" ? 0 : text.split("\n").length,
 		toolNames,
 		looksLikeToolCall:

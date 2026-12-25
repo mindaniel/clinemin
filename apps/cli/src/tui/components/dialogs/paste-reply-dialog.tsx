@@ -2,7 +2,7 @@ import type { ChoiceContext } from "@opentui-ui/dialog";
 import { useDialogKeyboard } from "@opentui-ui/dialog/react";
 import { useState } from "react";
 import { palette } from "../../palette";
-import { describePasteReply } from "./paste-reply-preview";
+import { describePasteReply, type PasteMode } from "./paste-reply-preview";
 
 const PREVIEW_LINES = 12;
 const PREVIEW_LINE_WIDTH = 96;
@@ -23,8 +23,9 @@ function previewRows(text: string): { rows: string[]; hiddenLines: number } {
  * queued as the model's reply.
  *
  * Enter accepts it, `r` re-reads the clipboard (copy the right thing in the
- * browser, then press `r` without leaving the dialog), Escape cancels and
- * queues nothing.
+ * browser, then press `r` without leaving the dialog), `c` toggles running
+ * the clipboard as a PowerShell command when it was not recognised as one,
+ * Escape cancels and queues nothing.
  */
 export function PasteReplyDialogContent(
 	props: ChoiceContext<string> & {
@@ -41,8 +42,10 @@ export function PasteReplyDialogContent(
 		readClipboard,
 		providerName,
 	} = props;
-	const [preview, setPreview] = useState(() => describePasteReply(initialText));
+	const [raw, setRaw] = useState(initialText);
+	const [mode, setMode] = useState<PasteMode>("auto");
 	const [rereading, setRereading] = useState(false);
+	const preview = describePasteReply(raw, mode);
 
 	useDialogKeyboard(async (key) => {
 		if (key.name === "escape") {
@@ -52,10 +55,15 @@ export function PasteReplyDialogContent(
 		if (key.name === "r") {
 			setRereading(true);
 			try {
-				setPreview(describePasteReply(await readClipboard()));
+				setRaw(await readClipboard());
+				setMode("auto");
 			} finally {
 				setRereading(false);
 			}
+			return;
+		}
+		if (key.name === "c") {
+			setMode(preview.wrappedAsCommand ? "text" : "command");
 			return;
 		}
 		if (key.name === "return" || key.name === "enter") {
@@ -125,7 +133,11 @@ export function PasteReplyDialogContent(
 				<em>
 					{rereading
 						? "Reading clipboard..."
-						: "Enter to send it to the model, r to re-read the clipboard, Esc to cancel"}
+						: `Enter to send it to the model, r to re-read the clipboard, c to ${
+								preview.wrappedAsCommand
+									? "send it as text"
+									: "run it as PowerShell"
+							}, Esc to cancel`}
 				</em>
 			</text>
 		</box>
