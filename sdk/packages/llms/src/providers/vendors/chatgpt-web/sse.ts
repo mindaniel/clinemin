@@ -18,7 +18,26 @@ export function consumeChatGPTSse(
 	onQuota?: (snapshot: ChatGPTQuotaSnapshot) => void,
 ): void {
 	try {
+		// The flat concatenation every format used to get. Still the answer for
+		// a stream that never names a message index (`c`).
 		let fullText = "";
+		// Delta encoding v1 interleaves several messages in one stream: each
+		// event may carry `c`, the index of the message it edits, and an event
+		// without one edits the last index named. ChatGPT now streams every
+		// reply twice — once as segments, once as the single "logical answer"
+		// the page shows — so concatenating every append doubled and spliced
+		// the text ("ExcellentExcellent", a ```powershell fence with prose
+		// pasted inside it), and the command could not be extracted.
+		const messages = new Map<number, StreamedMessage>();
+		let current: number | undefined;
+		let sawIndex = false;
+		let answerId: string | undefined;
+		const appendCurrent = (text: string) => {
+			fullText += text;
+			if (current === undefined) return;
+			const message = messages.get(current);
+			if (message) message.text += text;
+		};
 
 		for (const rawLine of body.split("\n")) {
 			const line = rawLine.trim();
@@ -33,6 +52,22 @@ export function consumeChatGPTSse(
 				continue;
 			}
 			if (!parsed || typeof parsed !== "object") continue;
+
+			if (typeof parsed.c === "number") {
+				current = parsed.c;
+				sawIndex = true;
+			}
+			// The page shows the message these markers name; with segments and
+			// an answer both streaming it is the only one that is the reply.
+			if (
+				parsed.type === "message_marker" &&
+				typeof parsed.message_id === "string" &&
+				(parsed.marker === "final_channel_token" ||
+					parsed.marker === "last_token")
+			) {
+				answerId = parsed.message_id;
+				continue;
+			}
 
 			// 1. Handle JSON patch operations: { o: "patch", v: [{ p: "/message/content/parts/0", o: "append", v: "text" }] }
 			// Delta encoding v1 only names `o: "patch"` on the first batch; every
@@ -50,7 +85,7 @@ export function consumeChatGPTSse(
 						patch.o === "append" &&
 						typeof patch.v === "string"
 					) {
-						fullText += patch.v;
+						appendCurrent(patch.v);
 					}
 				}
 				continue;
@@ -59,7 +94,10 @@ export function consumeChatGPTSse(
 			// 2. Streaming delta: { v: "...", o: "append" }
 			if (typeof parsed.v === "string") {
 				if (parsed.o === "patch") continue;
-				fullText += parsed.v;
+				// Reasoning ("/message/content/thoughts") and metadata appends are
+				// not reply text.
+				if (parsed.p && parsed.p !== "/message/content/parts/0") continue;
+				appendCurrent(parsed.v);
 				continue;
 			}
 
@@ -85,6 +123,24 @@ export function consumeChatGPTSse(
 				const authorRole = messageObj.author?.role;
 				if (authorRole && authorRole !== "assistant") continue;
 				const content = message.content;
+				if (current !== undefined) {
+					const parts =
+						content &&
+						typeof content === "object" &&
+						Array.isArray(content.parts)
+							? content.parts.filter((part) => typeof part === "string")
+							: [];
+					messages.set(current, {
+						id: typeof message.id === "string" ? message.id : undefined,
+						channel:
+							typeof message.channel === "string" ? message.channel : undefined,
+						isText:
+							typeof content === "object" &&
+							(content?.content_type === undefined ||
+								content.content_type === "text"),
+						text: parts.join(""),
+					});
+				}
 				if (typeof content === "string") {
 					fullText += content;
 				} else if (content && typeof content === "object") {
@@ -169,10 +225,42 @@ export function consumeChatGPTSse(
 			}
 		}
 
-		const finalText = fullText.trim();
+		const finalText = (
+			sawIndex ? (pickAnswerText(messages, answerId) ?? fullText) : fullText
+		).trim();
 		if (finalText) onChunk(finalText);
 		onDone();
 	} catch (err) {
 		onError(err instanceof Error ? err : new Error(String(err)));
 	}
+}
+
+interface StreamedMessage {
+	id?: string;
+	channel?: string;
+	isText: boolean;
+	text: string;
+}
+
+/**
+ * The reply out of an indexed stream: the message the page marked as the
+ * answer, else the longest visible text message (the answer holds every
+ * segment, so it is never shorter than one of them).
+ */
+function pickAnswerText(
+	messages: Map<number, StreamedMessage>,
+	answerId: string | undefined,
+): string | undefined {
+	const visible = [...messages.values()].filter(
+		(m) => m.isText && m.channel !== "commentary" && m.text.length > 0,
+	);
+	if (answerId) {
+		const marked = visible.find((m) => m.id === answerId);
+		if (marked) return marked.text;
+	}
+	let best: StreamedMessage | undefined;
+	for (const m of visible) {
+		if (!best || m.text.length > best.text.length) best = m;
+	}
+	return best?.text;
 }

@@ -354,6 +354,12 @@ export function createChatGPTWebModel(
 	// nothing still shows the reset time instead of "—".
 	let lastMessageQuota: ChatGPTMessageQuota | undefined;
 
+	// Set when a turn moved into ChatGPT's summarised continuation chat. That
+	// summary keeps the conversation but not our system prompt, so the next
+	// turn sends the prompt again — or the model forgets how to hand back
+	// PowerShell and the commands stop being picked up.
+	let reInjectAfterContinuation = false;
+
 	// Shared by doGenerate/doStream (mirrors deepseek-web-v2's doCompletion):
 	// drives the CDP session, sends the prompt, captures + parses the SSE
 	// body, and recovers `<tool>` calls the model emitted — one code path so
@@ -419,8 +425,11 @@ export function createChatGPTWebModel(
 		);
 		const sessionId = savedSession ?? currentChatGPTSession;
 
-		const reInjectSystem = !!(options as ChatGPTWebCallOptions)
-			.experimental_context?.reInjectSystemPrompt;
+		const reInjectSystem =
+			reInjectAfterContinuation ||
+			!!(options as ChatGPTWebCallOptions).experimental_context
+				?.reInjectSystemPrompt;
+		reInjectAfterContinuation = false;
 		const preserveCompactionContext = !!(options as ChatGPTWebCallOptions)
 			.experimental_context?.preserveCompactionContext;
 
@@ -486,6 +495,8 @@ export function createChatGPTWebModel(
 			isToolTurn,
 			options.abortSignal,
 		);
+
+		if (captured.continuedInNewChat) reInjectAfterContinuation = true;
 
 		// Read the chat id back out of the page URL, which is how the next turn
 		// finds its way to this same conversation.

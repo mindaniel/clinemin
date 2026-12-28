@@ -77,7 +77,7 @@ import {
 } from "./interactive/mode";
 import { assertInteractivePreflight } from "./interactive/preflight";
 import { createInteractiveSessionRuntime } from "./interactive/session-runtime";
-import { buildUserInputMessage } from "./prompt";
+import { buildUserInputMessage, resolveSystemPrompt } from "./prompt";
 import { getUIEventEmitter } from "./session-events";
 
 type ModelChangeReasoningConfig = {
@@ -120,12 +120,25 @@ export async function applyInteractiveModelChange(input: {
 		| "restartWithCurrentMessages"
 		| "updateCurrentSessionConnection"
 	>;
+	/** Injected by tests; the real prompt builder reads the workspace. */
+	resolvePrompt?: typeof resolveSystemPrompt;
 }): Promise<void> {
 	const { config, providerSettingsManager, sessionRuntime } = input;
 	await sessionRuntime.ensureReady();
 	await onProviderChange({
 		config,
 		providerId: config.providerId,
+	});
+	// The system prompt is chosen per provider (a web provider gets its own
+	// wording from its prompts file), so a `/model` switch has to rebuild it.
+	// Keeping the old one sent a session started on one provider and moved to
+	// ChatGPT the stock "# ROLE & OBJECTIVE" tool contract instead of
+	// ChatGPT's PowerShell prompt.
+	config.systemPrompt = await (input.resolvePrompt ?? resolveSystemPrompt)({
+		cwd: config.cwd,
+		providerId: config.providerId,
+		mode: config.mode,
+		managerMode: config.managerMode,
 	});
 	const existing = providerSettingsManager.getProviderSettings(
 		config.providerId,

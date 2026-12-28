@@ -15,20 +15,24 @@ export interface TargetInfo {
 }
 
 /** ChatGPT SSE event structure */
+export interface ChatGPTSSEMessage {
+	id?: string;
+	channel?: string | null;
+	author?: { role?: string };
+	content?: string | { content_type?: string; parts?: string[] };
+}
+
 export interface ChatGPTSSEEvent {
 	o?: string; // operation: "patch", "append"
-	v?:
-		| string
-		| {
-				message?: {
-					author?: { role?: string };
-					content?: string | { parts?: string[] };
-				};
-		  };
-	message?: {
-		author?: { role?: string };
-		content?: string | { parts?: string[] };
-	};
+	/** JSON-pointer path the operation edits. */
+	p?: string;
+	/** Delta encoding v1: index of the message this event edits. */
+	c?: number;
+	v?: string | { message?: ChatGPTSSEMessage };
+	message?: ChatGPTSSEMessage;
+	/** `message_marker` events: which message and which marker. */
+	message_id?: string;
+	marker?: string;
 	content?: string;
 	text?: string;
 	type?: string;
@@ -52,6 +56,8 @@ export interface ChatGPTSSEEvent {
 		name?: string;
 		resets_after?: string;
 		resets_after_text?: string;
+		/** "context_truncation" when the chat is full and sending is locked. */
+		block_reason?: string | null;
 	}> | null;
 	usage?: {
 		input_tokens?: number;

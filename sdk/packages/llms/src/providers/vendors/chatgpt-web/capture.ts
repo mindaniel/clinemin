@@ -176,6 +176,110 @@ async function attachPromptToChatGPT(input: {
 	}
 }
 
+// ── "Context window full" ─────────────────────────────────────────────────────
+
+/**
+ * Click the "New chat" button on ChatGPT's "Context window full" banner.
+ *
+ * A full chat locks sending and offers "Start a new chat with an automatic
+ * summary of this conversation". Clicking it branches into a new chat
+ * (`is_context_truncation_continuation`) that carries a summary and the
+ * message waiting in the composer, and streams the reply there — the same
+ * completion stream this file already captures. So the turn goes on, and the
+ * page URL afterwards names the new chat for the next turn.
+ *
+ * Found from the banner's text rather than a class name: the title is the
+ * stable part. Text nodes are walked instead of reading `innerText` on every
+ * element, which on a long chat is quadratic. The sidebar's own "New chat"
+ * (inside `nav`) opens an empty chat and is never clicked.
+ *
+ * Returns "clicked", "banner" (banner seen, no button found) or "none".
+ */
+export const CLICK_CONTEXT_FULL_NEW_CHAT_SCRIPT = `(() => {
+	const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+	const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+	let banner = false;
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		if (!norm(n.nodeValue).includes('context window full')) continue;
+		const start = n.parentElement;
+		if (!start || start.closest('nav')) continue;
+		banner = true;
+		let box = start;
+		for (let up = 0; box && up < 8; up++, box = box.parentElement) {
+			const buttons = box.querySelectorAll('button, a, [role="button"]');
+			for (const b of buttons) {
+				if (b.closest('nav')) continue;
+				const label = norm(b.innerText || b.getAttribute('aria-label'));
+				if (/^(new chat|continue in (a )?new chat|start (a )?new chat)$/.test(label)) {
+					b.click();
+					return 'clicked';
+				}
+			}
+		}
+	}
+	return banner ? 'banner' : 'none';
+})()`;
+
+/**
+ * Watch for the banner while a turn waits on its reply, and click through it.
+ *
+ * It starts only once our message is in (the send script returned) or after
+ * `startAfterMs`, so it never clicks before the composer holds the message the
+ * new chat should carry. One click per turn: a second would branch again.
+ */
+function watchContextFull(input: {
+	cdp: CdpClient;
+	cdpSessionId: string;
+	startAfter: Promise<unknown>;
+	startAfterMs: number;
+	debugLog: (msg: string) => void;
+	onClicked: () => void;
+}): { stop: () => void } {
+	let stopped = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const poll = async () => {
+		if (stopped) return;
+		try {
+			const r = await input.cdp.send(
+				"Runtime.evaluate",
+				{ expression: CLICK_CONTEXT_FULL_NEW_CHAT_SCRIPT, returnByValue: true },
+				input.cdpSessionId,
+			);
+			const result = r?.result?.value;
+			if (result === "clicked") {
+				input.debugLog(
+					"context window full: clicked New chat to continue in a summarised chat",
+				);
+				input.onClicked();
+				return;
+			}
+			if (result === "banner") {
+				input.debugLog(
+					"context window full banner seen; no New chat button yet",
+				);
+			}
+		} catch {
+			// The page may be mid-navigation; try again on the next tick.
+		}
+		if (!stopped) timer = setTimeout(poll, 2000);
+	};
+	let started = false;
+	const start = () => {
+		if (started || stopped) return;
+		started = true;
+		void poll();
+	};
+	const delay = setTimeout(start, input.startAfterMs);
+	input.startAfter.then(start, start);
+	return {
+		stop: () => {
+			stopped = true;
+			clearTimeout(delay);
+			if (timer) clearTimeout(timer);
+		},
+	};
+}
+
 // ── Send and capture (CDP Network domain — mirrors deepseek-web-v2) ────────────
 
 export async function sendAndCapture(
@@ -194,6 +298,8 @@ export async function sendAndCapture(
 	rateLimited?: boolean;
 	quota?: ChatGPTQuotaSnapshot;
 	rawBody: string;
+	/** The chat was full and this turn moved into ChatGPT's summarised new chat. */
+	continuedInNewChat?: boolean;
 }> {
 	const debugLog = (msg: string) => {
 		if (config.debug) logger?.debug(`[chatgpt-web] ${msg}`);
@@ -293,6 +399,9 @@ export async function sendAndCapture(
 		await finishCapture(event.requestId, `ended (${event.errorText})`);
 	};
 
+	let contextWatch: { stop: () => void } | undefined;
+	let continuedInNewChat = false;
+
 	cdp.on("Network.responseReceived", onResponseReceived);
 	cdp.on("Network.dataReceived", onDataReceived);
 	cdp.on("Network.loadingFinished", onLoadingFinished);
@@ -339,7 +448,7 @@ export async function sendAndCapture(
 				debugLog,
 			}));
 		const typed = typedMessage(prompt, split, attached);
-		await cdp.send(
+		const sent = cdp.send(
 			"Runtime.evaluate",
 			{
 				expression: buildSendScript(typed, sendOptions),
@@ -349,6 +458,23 @@ export async function sendAndCapture(
 			cdpSessionId,
 			config.responseTimeoutMs,
 		);
+		// A full chat may refuse the send, so the watch runs alongside it rather
+		// than after it: the send script can be waiting on a submit that only the
+		// banner's button lets through.
+		contextWatch = watchContextFull({
+			cdp,
+			cdpSessionId,
+			startAfter: sent,
+			startAfterMs: 8000,
+			debugLog,
+			onClicked: () => {
+				continuedInNewChat = true;
+				logger?.log?.(
+					"[chatgpt-web] Context window full: continued in a new chat with ChatGPT's summary.",
+				);
+			},
+		});
+		await sent;
 
 		// A cancelled turn has to stop waiting here. Until this returns the CLI
 		// still counts the turn as running and refuses the next message, so
@@ -443,8 +569,10 @@ export async function sendAndCapture(
 			rateLimited,
 			quota,
 			rawBody: capturedBody,
+			...(continuedInNewChat ? { continuedInNewChat } : {}),
 		};
 	} finally {
+		contextWatch?.stop();
 		// Unregister only this turn's listeners. Leave the Network domain
 		// enabled for the session — disabling it here was the other half of the
 		// per-turn toggle that made capture flaky.

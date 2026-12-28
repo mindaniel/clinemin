@@ -86,8 +86,10 @@ describe("applyInteractiveModelChange", () => {
 		const ensureReady = vi.fn(async () => {});
 		const restartWithCurrentMessages = vi.fn(async () => {});
 		const updateCurrentSessionConnection = vi.fn(async () => {});
+		const resolvePrompt = vi.fn(async () => "rebuilt prompt");
 
 		await applyInteractiveModelChange({
+			resolvePrompt,
 			config,
 			providerSettingsManager: {
 				getProviderSettings,
@@ -110,6 +112,14 @@ describe("applyInteractiveModelChange", () => {
 			model: "custom-model",
 		});
 		expect(ensureReady).toHaveBeenCalledOnce();
+		// The new provider's prompt, built before the restart that sends it.
+		expect(resolvePrompt).toHaveBeenCalledWith(
+			expect.objectContaining({ providerId: "openai-compatible" }),
+		);
+		expect(config.systemPrompt).toBe("rebuilt prompt");
+		expect(resolvePrompt.mock.invocationCallOrder[0]).toBeLessThan(
+			restartWithCurrentMessages.mock.invocationCallOrder[0] ?? 0,
+		);
 		expect(restartWithCurrentMessages).toHaveBeenCalledOnce();
 		expect(updateCurrentSessionConnection).toHaveBeenCalledWith({
 			providerId: "openai-compatible",
