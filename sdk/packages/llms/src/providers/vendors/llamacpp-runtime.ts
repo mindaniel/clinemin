@@ -584,15 +584,89 @@ export interface EnsureRunningOverrides {
 	contextWindow?: number;
 }
 
-/** `-c <contextWindow>` (if set) plus whatever's in LLAMACPP_EXTRA_ARGS/config file, as a single string for state comparison. */
+export interface CpuTopology {
+	/** Physical cores on each CPU socket, one entry per socket. */
+	coresPerSocket: number[];
+}
+
+let cpuTopologyCache: Promise<CpuTopology | null> | undefined;
+
+/**
+ * Physical cores per socket. Node's os.cpus() can't be used: on Windows it
+ * only sees the current processor group (64 logical CPUs at most).
+ */
+export function detectCpuTopology(): Promise<CpuTopology | null> {
+	cpuTopologyCache ??= (async () => {
+		try {
+			if (process.platform === "win32") {
+				const { stdout } = await execAsync(
+					"powershell -NoProfile -NonInteractive -Command \"(Get-CimInstance Win32_Processor | ForEach-Object { $_.NumberOfCores }) -join ','\"",
+					{ timeout: 15000, windowsHide: true },
+				);
+				const cores = stdout
+					.trim()
+					.split(",")
+					.map(Number)
+					.filter((n) => n > 0);
+				return cores.length ? { coresPerSocket: cores } : null;
+			}
+			if (process.platform === "linux") {
+				return parseCpuInfo(fs.readFileSync("/proc/cpuinfo", "utf-8"));
+			}
+		} catch {}
+		return null;
+	})();
+	return cpuTopologyCache;
+}
+
+/** Sockets and cores per socket from Linux /proc/cpuinfo ("physical id" / "cpu cores"). */
+export function parseCpuInfo(text: string): CpuTopology | null {
+	const sockets = new Map<string, number>();
+	let id: string | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		const [key, value] = line.split(":").map((x) => x?.trim());
+		if (key === "physical id") id = value;
+		else if (key === "cpu cores" && id !== undefined)
+			sockets.set(id, Number(value));
+	}
+	const cores = [...sockets.values()].filter((n) => n > 0);
+	return cores.length ? { coresPerSocket: cores } : null;
+}
+
+/**
+ * On a multi-socket machine llama.cpp's default runs one thread per physical
+ * core across all sockets, and token generation then crawls on cross-socket
+ * memory traffic. Generate on one socket's cores and keep every core for
+ * prompt processing. Single-socket machines and user-set flags are left alone.
+ */
+export function autoThreadArgs(
+	extraArgs: string | undefined,
+	topology: CpuTopology | null,
+): string[] {
+	if (!topology || topology.coresPerSocket.length < 2) return [];
+	const has = (re: RegExp) => re.test(` ${extraArgs ?? ""} `);
+	const args: string[] = [];
+	if (!has(/\s(-t|--threads)(\s|=)/)) {
+		args.push("-t", String(Math.min(...topology.coresPerSocket)));
+	}
+	if (!has(/\s(-tb|--threads-batch)(\s|=)/)) {
+		const total = topology.coresPerSocket.reduce((a, b) => a + b, 0);
+		args.push("-tb", String(total));
+	}
+	return args;
+}
+
+/** `-c <contextWindow>` (if set), automatic thread flags, then whatever's in LLAMACPP_EXTRA_ARGS/config file, as a single string for state comparison. */
 function buildExtraArgs(
 	config: LlamaCppRuntimeConfig,
 	overrides: EnsureRunningOverrides | undefined,
+	topology: CpuTopology | null = null,
 ): string {
 	const parts: string[] = [];
 	if (overrides?.contextWindow && overrides.contextWindow > 0) {
 		parts.push("-c", String(Math.round(overrides.contextWindow)));
 	}
+	parts.push(...autoThreadArgs(config.extraArgs, topology));
 	if (config.extraArgs) parts.push(config.extraArgs);
 	return parts.join(" ");
 }
@@ -632,7 +706,11 @@ export async function ensureLlamaCppRunning(
 				return config.port || "8080";
 			}
 		})();
-		const desiredExtraArgs = buildExtraArgs(config, overrides);
+		const desiredExtraArgs = buildExtraArgs(
+			config,
+			overrides,
+			await detectCpuTopology(),
+		);
 
 		onProgress?.("Checking for a running llama.cpp server…");
 		let isHealthy = await checkHealth(baseURL);

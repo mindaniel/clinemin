@@ -2,7 +2,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { describeServerExit, estimateLoadPercent } from "./llamacpp-runtime";
+import {
+	autoThreadArgs,
+	describeServerExit,
+	estimateLoadPercent,
+	parseCpuInfo,
+} from "./llamacpp-runtime";
 
 // Lines as llama-server prints them at `-lv 4` (captured from b11853).
 const LOG = [
@@ -52,5 +57,30 @@ describe("describeServerExit", () => {
 		expect(describeServerExit(null, undefined, "C:/llama")).toBe(
 			"llama-server exited while loading the model (code ?)",
 		);
+	});
+});
+
+describe("autoThreadArgs", () => {
+	const dual = { coresPerSocket: [64, 64] };
+	it("generates on one socket and batches on all cores on a dual-socket machine", () => {
+		expect(autoThreadArgs(undefined, dual)).toEqual(["-t", "64", "-tb", "128"]);
+	});
+	it("adds nothing on a single-socket machine or unknown topology", () => {
+		expect(autoThreadArgs(undefined, { coresPerSocket: [8] })).toEqual([]);
+		expect(autoThreadArgs(undefined, null)).toEqual([]);
+	});
+	it("leaves user-set thread flags alone", () => {
+		expect(autoThreadArgs("--threads 32", dual)).toEqual(["-tb", "128"]);
+		expect(autoThreadArgs("-t 16 -tb 16", dual)).toEqual([]);
+	});
+});
+
+describe("parseCpuInfo", () => {
+	it("counts cores per socket", () => {
+		const block = (id: number) =>
+			`processor\t: ${id}\nphysical id\t: ${id}\ncpu cores\t: 32\n\n`;
+		expect(parseCpuInfo(block(0) + block(1) + block(0))).toEqual({
+			coresPerSocket: [32, 32],
+		});
 	});
 });
